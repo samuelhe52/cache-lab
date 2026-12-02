@@ -1,0 +1,10 @@
+[package]
+name = "cache-core"
+version = "0.1.0"
+edition.workspace = true
+
+[features]
+test-policies = []
+
+[dependencies]
+im = "15.1.0"

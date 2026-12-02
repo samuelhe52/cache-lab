@@ -46,7 +46,7 @@ report: $(REPORT)
 # Needs pandoc and a TeX distribution with xelatex and ctex.
 $(REPORT): report/report.md $(FIGURE) report/figures/ui-a1.png
 	cd report && $(PANDOC) report.md -o report.pdf --pdf-engine=xelatex \
-		-V documentclass=ctexart -V geometry:margin=2.3cm -V fontsize=11pt \
+		-V documentclass=ctexart -V papersize=a4 -V geometry:margin=2.3cm -V fontsize=11pt \
 		-V linestretch=1.25 -V colorlinks \
 		-V mainfont="Times New Roman" -V monofont=Menlo
 

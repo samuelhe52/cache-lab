@@ -1,5 +1,6 @@
 [workspace]
-members = ["crates/cache-core"]
+members = ["crates/cache-core", "crates/cache-lab"]
+default-members = ["crates/cache-lab"]
 resolver = "3"
 
 [workspace.package]

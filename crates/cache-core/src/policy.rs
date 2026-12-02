@@ -1,9 +1,6 @@
 use std::borrow::Cow;
 
-use crate::{
-    AgingOptions,
-    aging::{AgingMode, AgingPolicy},
-};
+use crate::{AgingOptions, aging::AgingProtectedLru};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Access {
@@ -91,7 +88,6 @@ impl Clone for Box<dyn SetPolicy> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum PolicyTuning {
     None,
-    Temperature,
     Aging,
 }
 
@@ -138,22 +134,10 @@ static POLICIES: &[PolicySpec] = &[
         factory: |_, _, _| Box::new(ProtectedLru::default()),
     },
     PolicySpec {
-        id: "stochastic-lru",
-        name: "Stochastic LRU",
-        tuning: PolicyTuning::Temperature,
-        factory: |_, set, seed| Box::new(AgingPolicy::new(AgingMode::RecencyOnly, set, seed)),
-    },
-    PolicySpec {
         id: "aging-protected-lru",
-        name: "Aging Protected LRU",
+        name: "衰减保护 LRU",
         tuning: PolicyTuning::Aging,
-        factory: |_, set, seed| Box::new(AgingPolicy::new(AgingMode::Deterministic, set, seed)),
-    },
-    PolicySpec {
-        id: "sap-lru",
-        name: "SAP-LRU",
-        tuning: PolicyTuning::Aging,
-        factory: |_, set, seed| Box::new(AgingPolicy::new(AgingMode::Stochastic, set, seed)),
+        factory: |_, _, _| Box::new(AgingProtectedLru::default()),
     },
     #[cfg(feature = "test-policies")]
     PolicySpec {
@@ -353,7 +337,7 @@ const GAMMA: u64 = 0x9E3779B97F4A7C15;
 pub(crate) struct SplitMix64(u64);
 
 impl SplitMix64 {
-    pub(crate) fn for_set(set: u64, seed: u64) -> Self {
+    fn for_set(set: u64, seed: u64) -> Self {
         Self::new(seed ^ set.wrapping_mul(GAMMA))
     }
 

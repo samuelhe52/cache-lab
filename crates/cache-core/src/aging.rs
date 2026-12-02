@@ -1,35 +1,40 @@
 use std::{error::Error, fmt};
 
-use crate::policy::{SplitMix64, write_way};
+use crate::policy::write_way;
 use crate::{Access, Decision, SetEvent, SetPolicy, SetView};
 
+/// Which counter measures how long ago a protected block was last hit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DecayClock {
+    /// Global access steps since the hit.
     GlobalAccesses,
+    /// Replacements in the block's own set since the hit, the current one included.
     SetReplacements,
 }
 
+/// Parameters of the aging protected LRU.
+///
+/// A hit grants a block `strength` steps of protection: at replacement time it is
+/// treated as that many steps younger than it really is. The bonus decays as
+/// `strength · exp(−d / decay)`, where `d` is measured on `clock`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AgingOptions {
-    tau: f64,
+    strength: f64,
     decay: f64,
-    beta: f64,
     clock: DecayClock,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AgingParameterError {
-    Temperature,
-    Decay,
     Strength,
+    Decay,
 }
 
 impl fmt::Display for AgingParameterError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Self::Temperature => "τ 必须为有限正数",
-            Self::Decay => "T 必须为有限正数",
-            Self::Strength => "β 必须为有限非负数",
+            Self::Strength => "保护量 B 必须为有限非负数",
+            Self::Decay => "衰减时间 T 必须为有限正数",
         })
     }
 }
@@ -39,88 +44,60 @@ impl Error for AgingParameterError {}
 impl Default for AgingOptions {
     fn default() -> Self {
         Self {
-            tau: 10.,
+            strength: 30.,
             decay: 20.,
-            beta: 3.,
             clock: DecayClock::SetReplacements,
         }
     }
 }
 
 impl AgingOptions {
-    pub fn new(
-        tau: f64,
-        decay: f64,
-        beta: f64,
-        clock: DecayClock,
-    ) -> Result<Self, AgingParameterError> {
-        if !tau.is_finite() || tau <= 0. {
-            return Err(AgingParameterError::Temperature);
+    pub fn new(strength: f64, decay: f64, clock: DecayClock) -> Result<Self, AgingParameterError> {
+        if !strength.is_finite() || strength < 0. {
+            return Err(AgingParameterError::Strength);
         }
         if !decay.is_finite() || decay <= 0. {
             return Err(AgingParameterError::Decay);
         }
-        if !beta.is_finite() || beta < 0. {
-            return Err(AgingParameterError::Strength);
-        }
         Ok(Self {
-            tau,
+            strength,
             decay,
-            beta,
             clock,
         })
     }
 
-    pub fn tau(self) -> f64 {
-        self.tau
+    pub fn strength(self) -> f64 {
+        self.strength
     }
+
     pub fn decay(self) -> f64 {
         self.decay
     }
-    pub fn beta(self) -> f64 {
-        self.beta
-    }
+
     pub fn clock(self) -> DecayClock {
         self.clock
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum AgingMode {
-    RecencyOnly,
-    Deterministic,
-    Stochastic,
-}
-
 #[derive(Clone, Copy)]
 struct Way {
     last_access: u32,
+    /// Set replacement count at the last hit. `None` until the block is hit.
     last_hit_at_replacement: Option<u32>,
 }
 
-#[derive(Clone)]
-pub(crate) struct AgingPolicy {
-    mode: AgingMode,
+/// Protected LRU whose protection fades instead of lasting until the whole set is
+/// protected. With `strength = 0` it is exactly LRU.
+#[derive(Clone, Default)]
+pub(crate) struct AgingProtectedLru {
     options: AgingOptions,
-    rng: SplitMix64,
     replacements: u32,
     ways: Vec<Way>,
-    weights: Vec<f64>,
 }
 
-impl AgingPolicy {
-    pub(crate) fn new(mode: AgingMode, set: u64, seed: u64) -> Self {
-        Self {
-            mode,
-            options: AgingOptions::default(),
-            rng: SplitMix64::for_set(set, seed),
-            replacements: 0,
-            ways: Vec::new(),
-            weights: Vec::new(),
-        }
-    }
-
-    fn protection(&self, way: Way, step: u32) -> f64 {
+impl AgingProtectedLru {
+    /// Remaining protection of a way, in access steps.
+    fn bonus(&self, way: Way, step: u32) -> f64 {
         let Some(last_hit_at_replacement) = way.last_hit_at_replacement else {
             return 0.;
         };
@@ -128,58 +105,31 @@ impl AgingPolicy {
             DecayClock::GlobalAccesses => step - way.last_access,
             DecayClock::SetReplacements => self.replacements - last_hit_at_replacement,
         };
-        (-(age as f64) / self.options.decay).exp()
+        self.options.strength * (-f64::from(age) / self.options.decay).exp()
     }
 }
 
-impl SetPolicy for AgingPolicy {
+impl SetPolicy for AgingProtectedLru {
     fn configure_aging(&mut self, options: AgingOptions) {
         self.options = options;
     }
 
     fn choose_victim(&mut self, access: &Access, _: &SetView<'_>) -> Decision {
         self.replacements += 1;
-        let earliest = self.ways.iter().map(|way| way.last_access).min().unwrap();
-        self.weights.clear();
-        for &way in &self.ways {
-            // Shift age by the largest age before division. Even for subnormal τ
-            // the oldest way has a finite score, so the later softmax has a pivot.
-            let recency = -f64::from(way.last_access - earliest) / self.options.tau;
-            let penalty = if self.mode == AgingMode::RecencyOnly || self.options.beta == 0. {
-                0.
-            } else {
-                self.options.beta * self.protection(way, access.step)
-            };
-            self.weights.push(recency - penalty);
-        }
+        let score =
+            |way: Way| f64::from(access.step - way.last_access) - self.bonus(way, access.step);
         let mut selected = 0;
-        for way in 1..self.weights.len() {
-            if self.weights[way] > self.weights[selected]
-                || (self.weights[way] == self.weights[selected]
-                    && self.ways[way].last_access < self.ways[selected].last_access)
-            {
-                selected = way;
-            }
-        }
-
-        if self.mode == AgingMode::Deterministic {
-            return Decision::new(selected, "淘汰近期性与衰减保护综合分最高的块");
-        }
-
-        let peak = self.weights[selected];
-        let total = softmax_weights(&mut self.weights, peak);
-        let mut remaining = self.rng.unit() * total;
-        for (index, &weight) in self.weights.iter().enumerate() {
-            remaining -= weight;
-            if remaining < 0. {
+        for index in 1..self.ways.len() {
+            let (candidate, best) = (self.ways[index], self.ways[selected]);
+            let (a, b) = (score(candidate), score(best));
+            if a > b || (a == b && candidate.last_access < best.last_access) {
                 selected = index;
-                break;
             }
         }
-        let reason = if self.mode == AgingMode::RecencyOnly {
-            "按访问年龄的 Softmax 概率抽选一路"
+        let reason = if self.bonus(self.ways[selected], access.step) > 0. {
+            "保护已衰减，该块的有效年龄（年龄减剩余保护）仍最大"
         } else {
-            "按近期性与衰减保护的 Softmax 概率抽选一路"
+            "淘汰有效年龄（年龄减剩余保护）最大的块"
         };
         Decision::new(selected, reason)
     }
@@ -205,22 +155,13 @@ impl SetPolicy for AgingPolicy {
 
     fn describe_way_at(&self, way: usize, step: u32) -> String {
         let way = self.ways[way];
-        if self.mode == AgingMode::RecencyOnly {
-            format!("age={}", step - way.last_access)
+        let age = step - way.last_access;
+        if way.last_hit_at_replacement.is_some() {
+            format!("age={age} P+{:.1}", self.bonus(way, step))
         } else {
-            format!("r={:.3}", self.protection(way, step))
+            format!("age={age}")
         }
     }
-}
-
-fn softmax_weights(scores: &mut [f64], peak: f64) -> f64 {
-    scores
-        .iter_mut()
-        .map(|score| {
-            *score = (*score - peak).exp();
-            *score
-        })
-        .sum()
 }
 
 #[cfg(test)]
@@ -228,31 +169,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn softmax_matches_formula_and_temperature_limits() {
-        let ages = [2., 5., 10., 20.];
-        for (tau, expected) in [
-            (10., [0.094_098, 0.127_019, 0.209_419, 0.569_464]),
-            (f64::MIN_POSITIVE, [0., 0., 0., 1.]),
-            (1e20, [0.25; 4]),
-        ] {
-            let mut scores = ages.map(|age| (age - 20.) / tau);
-            let total = softmax_weights(&mut scores, 0.);
-            for (weight, expected) in scores.into_iter().zip(expected) {
-                assert!((weight / total - expected).abs() < 0.000_5);
-            }
-        }
-    }
-
-    #[test]
     fn protection_decays_on_the_selected_clock() {
         let way = Way {
             last_access: 4,
             last_hit_at_replacement: Some(2),
         };
-        let mut policy = AgingPolicy::new(AgingMode::Stochastic, 0, 42);
-        policy.replacements = 3;
-        assert!((policy.protection(way, 404) - (-1f64 / 20.).exp()).abs() < 1e-12);
-        policy.options = AgingOptions::new(10., 20., 3., DecayClock::GlobalAccesses).unwrap();
-        assert!((policy.protection(way, 404) - (-20f64).exp()).abs() < 1e-12);
+        let mut policy = AgingProtectedLru {
+            replacements: 3,
+            ..Default::default()
+        };
+        assert!((policy.bonus(way, 404) - 30. * (-1f64 / 20.).exp()).abs() < 1e-12);
+        policy.options = AgingOptions::new(30., 20., DecayClock::GlobalAccesses).unwrap();
+        assert!((policy.bonus(way, 404) - 30. * (-20f64).exp()).abs() < 1e-12);
+        let unprotected = Way {
+            last_hit_at_replacement: None,
+            ..way
+        };
+        assert_eq!(policy.bonus(unprotected, 404), 0.);
     }
 }

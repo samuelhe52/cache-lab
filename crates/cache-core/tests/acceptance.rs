@@ -165,7 +165,14 @@ fn a6_lfu_lru_tiebreak_and_counter_reset() {
     assert_eq!(result.left.step(10).unwrap().evicted_block(), Some(0));
 }
 
-const BUILTINS: [&str; 5] = ["fifo", "lru", "lfu", "random", "protected-lru"];
+const BUILTINS: [&str; 6] = [
+    "fifo",
+    "lru",
+    "lfu",
+    "random",
+    "protected-lru",
+    "aging-protected-lru",
+];
 
 #[test]
 fn a7_direct_mapping_and_block_offsets() {
@@ -270,6 +277,7 @@ fn b3_working_set_exceeds_fully_associative_cache() {
             ("lru", 0, 900),
             ("lfu", 0, 900),
             ("protected-lru", 0, 900),
+            ("aging-protected-lru", 0, 900),
             ("random", 703, 197),
         ],
     );
@@ -286,6 +294,7 @@ fn b4_one_group_thrashes() {
             ("lru", 594, 306),
             ("lfu", 594, 306),
             ("protected-lru", 594, 306),
+            ("aging-protected-lru", 594, 306),
             ("random", 694, 206),
         ],
     );
@@ -312,6 +321,7 @@ fn b6_column_major_matrix() {
             ("lru", 0, 4096),
             ("lfu", 0, 4096),
             ("protected-lru", 0, 4096),
+            ("aging-protected-lru", 0, 4096),
         ],
     );
 }
@@ -327,6 +337,7 @@ fn b7_scan_resistance() {
             ("lru", 400, 1200),
             ("lfu", 796, 804),
             ("protected-lru", 796, 804),
+            ("aging-protected-lru", 796, 804),
         ],
     );
 }
@@ -342,6 +353,7 @@ fn b8_phase_switch() {
             ("lru", 796, 12),
             ("lfu", 4, 804),
             ("protected-lru", 4, 804),
+            ("aging-protected-lru", 776, 32),
         ],
     );
 }
@@ -505,7 +517,7 @@ fn c6_million_accesses_and_bounded_navigation() {
     for (left, right) in [
         ("random", None),
         ("random", Some("lru")),
-        ("sap-lru", Some("lru")),
+        ("aging-protected-lru", Some("lru")),
     ] {
         let start = Instant::now();
         let result = Experiment::run(
@@ -614,19 +626,16 @@ fn c7_actionable_input_errors_and_limits() {
 }
 
 #[test]
-fn zero_protection_matches_the_unprotected_controls() {
+fn zero_protection_matches_lru() {
     let geometry = default_geometry();
     let addresses = workload("random-hot", &["8192", "8", "0.8", "128"], geometry);
-    let options = AgingOptions::new(10., 20., 0., DecayClock::SetReplacements).unwrap();
-    for (left, right) in [
-        ("sap-lru", "stochastic-lru"),
-        ("aging-protected-lru", "lru"),
-    ] {
+    for clock in [DecayClock::GlobalAccesses, DecayClock::SetReplacements] {
+        let options = AgingOptions::new(0., 20., clock).unwrap();
         let experiment = Experiment::run_with_aging(
             geometry,
             addresses.as_slice(),
-            policy(left),
-            Some(policy(right)),
+            policy("aging-protected-lru"),
+            Some(policy("lru")),
             options,
         )
         .unwrap();
@@ -638,16 +647,16 @@ fn zero_protection_matches_the_unprotected_controls() {
 }
 
 #[test]
-fn sap_seed_and_replay_preserve_evictions_and_decaying_metadata() {
+fn aging_replay_preserves_evictions_and_decaying_metadata() {
     let geometry = default_geometry();
     let addresses = workload("random-hot", &["4096", "8", "0.8", "128"], geometry);
     for clock in [DecayClock::GlobalAccesses, DecayClock::SetReplacements] {
-        let options = AgingOptions::new(5., 7., 2., clock).unwrap();
+        let options = AgingOptions::new(10., 7., clock).unwrap();
         let replay = || {
             Experiment::run_with_aging(
                 geometry,
                 addresses.as_slice(),
-                policy("sap-lru"),
+                policy("aging-protected-lru"),
                 None,
                 options,
             )

@@ -4,7 +4,10 @@ use cache_core::{Cursor, DecayClock, Experiment, PolicyTuning, Totals, Track};
 use gpui::{prelude::*, *};
 use gpui_component::{Sizable, input::Input, select::Select};
 
-use crate::model::{DisplayedRun, EXAMPLES, Lab, ParameterInput, Sequence, Source};
+use crate::model::{
+    DisplayedRun, EXAMPLES, FirstStep, Lab, LastStep, NextStep, ParameterInput, PreviousStep,
+    RunExperiment, Sequence, Source,
+};
 
 const BACKGROUND: u32 = 0xEFF1F5;
 const PANEL: u32 = 0xFFFFFF;
@@ -22,6 +25,21 @@ const AMBER_WASH: u32 = 0xFFF1D9;
 impl Render for Lab {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
+            .track_focus(&self.focus)
+            .key_context("CacheLab")
+            .on_action(cx.listener(|this, _: &FirstStep, window, cx| {
+                this.navigate(|step, _| (step > 0).then_some(0), window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &PreviousStep, window, cx| {
+                this.navigate(|step, _| step.checked_sub(1), window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &NextStep, window, cx| {
+                this.navigate(|step, last| (step < last).then_some(step + 1), window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &LastStep, window, cx| {
+                this.navigate(|step, last| (step < last).then_some(last), window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &RunExperiment, window, cx| this.run(window, cx)))
             .size_full()
             .min_h_0()
             .flex()
@@ -46,14 +64,23 @@ fn surface() -> Div {
         .bg(rgb(PANEL))
         .border_1()
         .border_color(rgb(LINE))
-        .rounded(px(10.))
+        .rounded(px(6.))
 }
 
 fn heading(text: &'static str) -> Div {
     div()
         .font_weight(FontWeight::SEMIBOLD)
-        .text_size(px(14.))
+        .text_size(px(13.))
         .child(text)
+}
+
+fn section(title: &'static str) -> Div {
+    column()
+        .gap_2()
+        .border_t_1()
+        .border_color(rgb(LINE))
+        .pt_3()
+        .child(heading(title))
 }
 
 fn note(text: impl Into<SharedString>) -> Div {
@@ -112,22 +139,75 @@ fn button(
 
 impl Lab {
     fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let aging = self.uses_aging(cx);
         let config = self.configuration(cx);
         let errors = config.as_ref().err();
-        let fields = ["容量 (B)", "块大小 (B)", "路数", "随机种子"]
-            .into_iter()
-            .enumerate()
-            .map(|(index, name)| {
-                label(name, Input::new(&self.fields[index]).small()).when_some(
-                    errors.and_then(|list| list[index].clone()),
-                    |item, error| item.child(error_text(error)),
+        let field = |index: usize, name: &'static str| {
+            label(name, Input::new(&self.fields[index]).small()).when_some(
+                errors.and_then(|list| list[index].clone()),
+                |item, error| item.child(error_text(error)),
+            )
+        };
+        let examples =
+            column()
+                .gap_2()
+                .child(heading("示例"))
+                .child(
+                    row()
+                        .flex_wrap()
+                        .gap_1()
+                        .children(EXAMPLES.iter().map(|&example| {
+                            button(
+                                example.name,
+                                example.name,
+                                self.busy.is_none(),
+                                false,
+                                cx.listener(move |this, _, window, cx| {
+                                    this.load_example(example, window, cx);
+                                }),
+                            )
+                        })),
+                );
+        let cache = section("Cache")
+            .child(
+                div()
+                    .grid()
+                    .grid_cols(2)
+                    .gap_2()
+                    .child(field(0, "容量 (B)"))
+                    .child(field(1, "块大小 (B)"))
+                    .child(field(2, "路数"))
+                    .when(self.uses_seed(cx), |grid| grid.child(field(3, "随机种子"))),
+            )
+            .when_some(config.ok(), |item, geometry| {
+                item.child(note(format!(
+                    "{} 行 · {} 组 · {}",
+                    geometry.lines(),
+                    geometry.sets(),
+                    geometry.mapping_name()
+                )))
+            });
+        let policies = section("替换策略")
+            .child(label("策略", Select::new(&self.primary).small()))
+            .child(label("对照策略", Select::new(&self.secondary).small()))
+            .when(self.uses_aging(cx), |panel| {
+                panel.child(
+                    div()
+                        .grid()
+                        .grid_cols(2)
+                        .gap_2()
+                        .child(label(
+                            "保护量 B（步）",
+                            Input::new(&self.aging_fields[0]).small(),
+                        ))
+                        .child(label(
+                            "衰减时间 T",
+                            Input::new(&self.aging_fields[1]).small(),
+                        ))
+                        .child(label("T 的单位", Select::new(&self.decay_clock).small())),
                 )
-            })
-            .collect::<Vec<_>>();
-        let mut fields = fields.into_iter();
+            });
         column()
-            .w(px(294.))
+            .w(px(280.))
             .flex_shrink_0()
             .h_full()
             .border_r_1()
@@ -135,112 +215,16 @@ impl Lab {
             .bg(rgb(PANEL))
             .child(
                 column()
-                    .px_4()
-                    .py_4()
-                    .border_b_1()
-                    .border_color(rgb(LINE))
-                    .child(
-                        div()
-                            .text_size(px(24.))
-                            .font_weight(FontWeight::BOLD)
-                            .child("Cache Lab"),
-                    )
-                    .child(note("单级 Cache 替换策略实验器")),
-            )
-            .child(
-                column()
                     .id("settings-scroll")
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
                     .p_4()
-                    .gap_4()
-                    .child(
-                        column()
-                            .gap_2()
-                            .child(heading("Cache 配置"))
-                            .child(
-                                row()
-                                    .items_start()
-                                    .gap_2()
-                                    .child(fields.next().unwrap())
-                                    .child(fields.next().unwrap()),
-                            )
-                            .child(
-                                row()
-                                    .items_start()
-                                    .gap_2()
-                                    .child(fields.next().unwrap())
-                                    .child(fields.next().unwrap()),
-                            )
-                            .when_some(config.ok(), |item, geometry| {
-                                let config = geometry.config();
-                                item.child(note(format!(
-                                    "{} B / {} B = {} 行，{} 路 → {} 组（{}）",
-                                    config.capacity,
-                                    config.block_size,
-                                    geometry.lines(),
-                                    config.ways,
-                                    geometry.sets(),
-                                    geometry.mapping_name()
-                                )))
-                            }),
-                    )
-                    .child(
-                        column()
-                            .gap_2()
-                            .border_t_1()
-                            .border_color(rgb(LINE))
-                            .pt_3()
-                            .child(heading("替换策略"))
-                            .child(label("策略 A", Select::new(&self.primary).small()))
-                            .child(label("策略 B", Select::new(&self.secondary).small()))
-                            .when(aging, |panel| {
-                                panel
-                                    .child(
-                                        row()
-                                            .items_start()
-                                            .gap_2()
-                                            .child(label(
-                                                "保护量 B（步）",
-                                                Input::new(&self.aging_fields[0]).small(),
-                                            ))
-                                            .child(label(
-                                                "衰减时间 T",
-                                                Input::new(&self.aging_fields[1]).small(),
-                                            )),
-                                    )
-                                    .child(label(
-                                        "T 的计时单位",
-                                        Select::new(&self.decay_clock).small(),
-                                    ))
-                                    .child(note(
-                                        "衰减保护 LRU 淘汰「年龄 − B·e^(−d/T)」最大的块，d 为距上次命中的时长",
-                                    ))
-                            }),
-                    )
-                    .child(self.sequence_form(cx))
-                    .child(
-                        column()
-                            .gap_2()
-                            .border_t_1()
-                            .border_color(rgb(LINE))
-                            .pt_3()
-                            .child(heading("示例"))
-                            .child(row().flex_wrap().gap_1().children(EXAMPLES.iter().map(
-                                |&example| {
-                                    button(
-                                        example.name,
-                                        example.name,
-                                        true,
-                                        false,
-                                        cx.listener(move |this, _, window, cx| {
-                                            this.load_example(example, window, cx);
-                                        }),
-                                    )
-                                },
-                            ))),
-                    ),
+                    .gap_3()
+                    .child(examples)
+                    .child(cache)
+                    .child(policies)
+                    .child(self.sequence_form(cx)),
             )
             .child(
                 column()
@@ -251,7 +235,7 @@ impl Lab {
                     .border_color(rgb(LINE))
                     .child(button(
                         "run",
-                        self.busy.unwrap_or("运行"),
+                        self.busy.unwrap_or("运行  ⌘↩"),
                         self.busy.is_none(),
                         true,
                         cx.listener(|this, _, window, cx| this.run(window, cx)),
@@ -271,10 +255,7 @@ impl Lab {
         let parameters = self.current_workload(cx).parameters;
         let error = self.form_error.as_ref();
         let contents = match self.source {
-            Source::Manual => column()
-                .gap_1()
-                .child(Input::new(&self.manual).h(px(72.)))
-                .child(note("空格、换行或逗号分隔，支持 0x 十六进制")),
+            Source::Manual => column().child(Input::new(&self.manual).h(px(72.))),
             Source::Generator => column()
                 .gap_2()
                 .child(Select::new(&self.workload).small())
@@ -298,17 +279,17 @@ impl Lab {
                 ))
                 .child(
                     row()
-                        .gap_2()
+                        .gap_1()
                         .child(button(
                             "generate",
-                            "生成预览",
+                            "预览",
                             self.busy.is_none(),
                             false,
                             cx.listener(|this, _, window, cx| this.generate(window, cx)),
                         ))
                         .child(button(
                             "export",
-                            "导出文本…",
+                            "导出…",
                             self.busy.is_none() && self.generated.is_some(),
                             false,
                             cx.listener(|this, _, window, cx| this.export(window, cx)),
@@ -321,7 +302,11 @@ impl Lab {
                 .gap_2()
                 .child(button(
                     "import",
-                    "选择文本文件…",
+                    if self.imported.is_some() {
+                        "换一个文件…"
+                    } else {
+                        "选择文件…"
+                    },
                     self.busy.is_none(),
                     false,
                     cx.listener(|this, _, window, cx| this.import(window, cx)),
@@ -330,12 +315,7 @@ impl Lab {
                     element.child(self.preview(sequence, cx))
                 }),
         };
-        column()
-            .gap_2()
-            .border_t_1()
-            .border_color(rgb(LINE))
-            .pt_3()
-            .child(heading("访问序列"))
+        section("访问序列")
             .child(row().gap_1().children(variants.map(|(source, label)| {
                 button(
                     label,
@@ -361,7 +341,7 @@ impl Lab {
             && Some(size) == block_size
         {
             format!(
-                "{} 次访问 · {} 个不同块\n{:#X}–{:#X}",
+                "{} 次访问 · {} 个块 · {:#X}–{:#X}",
                 summary.accesses, summary.blocks, summary.minimum, summary.maximum
             )
         } else {
@@ -384,7 +364,6 @@ impl Lab {
                     .child(sequence.description.clone()),
             )
             .child(note(summary))
-            .child(note(format!("前 {count} 个地址")))
             .child(
                 div()
                     .id("preview-scroll")
@@ -392,75 +371,50 @@ impl Lab {
                     .overflow_y_scroll()
                     .text_size(px(11.))
                     .font_family("Menlo")
+                    .text_color(rgb(MUTED))
                     .child(preview),
             )
     }
 
     fn workspace(&self, cx: &mut Context<Self>) -> Div {
-        let result = self.result.as_ref();
-        let stale = self.is_stale();
-        let status = match (stale, result) {
-            (true, _) => "结果已过期",
-            (false, Some(_)) => "运行完成",
-            (false, None) => "待运行",
+        let content = match self.result.as_ref() {
+            Some(result) => self.result_view(result, cx),
+            None => column()
+                .flex_1()
+                .justify_center()
+                .items_center()
+                .child(note("选一个示例，或配置好后点「运行」")),
         };
         column()
             .flex_1()
             .min_w_0()
             .h_full()
-            .p_4()
+            .p_3()
             .gap_3()
-            .child(
-                row()
-                    .flex_shrink_0()
-                    .justify_between()
-                    .gap_3()
-                    .child(
-                        column()
-                            .child(
-                                div()
-                                    .text_size(px(23.))
-                                    .font_weight(FontWeight::BOLD)
-                                    .child("实验轨迹"),
-                            )
-                            .when_some(result, |element, result| {
-                                element.child(note(format!(
-                                    "{} · {} 次访问 · {:.1} ms",
-                                    result.description,
-                                    result.experiment.len(),
-                                    result.elapsed.as_secs_f64() * 1000.0
-                                )))
-                            }),
-                    )
-                    .child(
-                        div()
-                            .rounded(px(4.))
-                            .px_2()
-                            .py_1()
-                            .bg(rgb(if stale { AMBER_WASH } else { PANEL }))
-                            .text_color(rgb(if stale { AMBER } else { MUTED }))
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(status),
-                    ),
-            )
+            .when(self.is_stale(), |workspace| {
+                workspace.child(
+                    row()
+                        .flex_shrink_0()
+                        .gap_2()
+                        .px_3()
+                        .py_1()
+                        .rounded(px(6.))
+                        .bg(rgb(AMBER_WASH))
+                        .text_color(rgb(AMBER))
+                        .child(div().flex_1().child("输入已修改，下方仍是上一次的结果"))
+                        .child(button(
+                            "rerun",
+                            "重新运行",
+                            self.busy.is_none(),
+                            false,
+                            cx.listener(|this, _, window, cx| this.run(window, cx)),
+                        )),
+                )
+            })
             .when_some(self.run_error.clone(), |element, error| {
                 element.child(error_text(error))
             })
-            .child(match result {
-                Some(result) => self.result_view(result, cx),
-                None => surface()
-                    .flex_1()
-                    .justify_center()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        div()
-                            .text_size(px(16.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("运行一次实验开始推演"),
-                    )
-                    .child(note("使用当前配置，或从左侧载入一个示例。")),
-            })
+            .child(content)
     }
 
     fn result_view(&self, result: &DisplayedRun, cx: &mut Context<Self>) -> Div {
@@ -519,79 +473,67 @@ impl Lab {
         let experiment = &result.experiment;
         let step = result.step;
         let last = experiment.len();
-        surface()
-            .p_2()
-            .gap_2()
+        row()
             .flex_shrink_0()
+            .flex_wrap()
+            .gap_1()
+            .child(self.goto_button("first", "开头", (step > 0).then_some(0), cx))
+            .child(self.goto_button("prev", "← 上一步", step.checked_sub(1), cx))
+            .child(self.goto_button("next", "下一步 →", (step < last).then_some(step + 1), cx))
+            .child(self.goto_button("last", "末尾", (step < last).then_some(last), cx))
             .child(
                 row()
-                    .flex_wrap()
+                    .ml_2()
                     .gap_1()
-                    .child(self.goto_button("first", "开头", (step > 0).then_some(0), cx))
-                    .child(self.goto_button("prev", "上一步", step.checked_sub(1), cx))
-                    .child(self.goto_button(
-                        "next",
-                        "下一步",
-                        (step < last).then_some(step + 1),
-                        cx,
-                    ))
-                    .child(self.goto_button("last", "末尾", (step < last).then_some(last), cx))
-                    .child(
-                        div()
-                            .ml_2()
-                            .w(px(84.))
-                            .child(Input::new(&self.jump).small()),
-                    )
+                    .child(div().w(px(84.)).child(Input::new(&self.jump).small()))
+                    .child(note(format!("/ {last}")))
                     .child(button(
                         "jump",
                         "跳转",
                         true,
                         false,
                         cx.listener(|this, _, window, cx| this.jump_to_input(window, cx)),
-                    ))
-                    .child(note(format!("共 {last} 步"))),
+                    )),
             )
             .when(experiment.right.is_some(), |container| {
-                container.child(
-                    row()
-                        .flex_wrap()
-                        .gap_1()
-                        .child(self.goto_button(
-                            "eviction-diff",
-                            "首次淘汰分歧",
-                            experiment.first_eviction_difference,
-                            cx,
-                        ))
-                        .child(self.goto_button(
-                            "prev-hit-diff",
-                            "上一处命中差异",
-                            experiment.previous_hit_difference(step),
-                            cx,
-                        ))
-                        .child(self.goto_button(
-                            "next-hit-diff",
-                            "下一处命中差异",
-                            experiment.next_hit_difference(step),
-                            cx,
-                        ))
-                        .when(experiment.first_eviction_difference.is_none(), |row| {
-                            row.child(note("无淘汰分歧"))
-                        }),
-                )
+                container
+                    .child(div().w(px(1.)).h(px(20.)).mx_2().bg(rgb(LINE)))
+                    .child(self.goto_button(
+                        "eviction-diff",
+                        "首次淘汰分歧",
+                        experiment.first_eviction_difference,
+                        cx,
+                    ))
+                    .child(self.goto_button(
+                        "prev-hit-diff",
+                        "上一处命中差异",
+                        experiment.previous_hit_difference(step),
+                        cx,
+                    ))
+                    .child(self.goto_button(
+                        "next-hit-diff",
+                        "下一处命中差异",
+                        experiment.next_hit_difference(step),
+                        cx,
+                    ))
+                    .when(experiment.first_eviction_difference.is_none(), |row| {
+                        row.child(note("两边淘汰完全相同"))
+                    })
             })
+            .child(div().flex_1())
+            .child(note(result.description.clone()))
     }
 
     fn timeline(&self, result: &DisplayedRun, cx: &mut Context<Self>) -> Div {
         let step = result.step;
-        let start = step.saturating_sub(20);
-        let end = (step + 20).min(result.experiment.len());
         let address = result
             .experiment
             .left
             .step(step)
             .map(|record| record.access.address);
+        let compare = result.experiment.right.is_some();
         surface()
-            .w(px(174.))
+            .w(px(if compare { 196. } else { 180. }))
             .flex_shrink_0()
             .h_full()
             .min_h_0()
@@ -602,87 +544,101 @@ impl Lab {
                     .gap_1()
                     .border_b_1()
                     .border_color(rgb(LINE))
-                    .child(heading("访问序列"))
                     .child(
-                        div()
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(format!("第 {step} 步")),
+                        row()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(format!("第 {step} 步")),
+                            )
+                            .when_some(address, |entry, address| {
+                                entry.child(
+                                    div()
+                                        .font_family("Menlo")
+                                        .truncate()
+                                        .child(format!("{address:#X}")),
+                                )
+                            }),
                     )
                     .when_some(address, |entry, address| {
                         let parts = result.experiment.geometry.split(address);
-                        entry
-                            .child(
-                                div()
-                                    .font_family("Menlo")
-                                    .text_size(px(13.))
-                                    .overflow_hidden()
-                                    .text_ellipsis()
-                                    .child(format!("{address:#X}")),
-                            )
-                            .child(
-                                div()
-                                    .grid()
-                                    .grid_cols(2)
-                                    .gap_1()
-                                    .text_size(px(12.))
-                                    .child(note("块号"))
-                                    .child(div().truncate().child(format!("{}", parts.block)))
-                                    .child(note("组号"))
-                                    .child(div().truncate().child(format!("{}", parts.set)))
-                                    .child(note("Tag"))
-                                    .child(div().truncate().child(format!("{:#X}", parts.tag)))
-                                    .child(note("偏移"))
-                                    .child(div().truncate().child(format!("{}", parts.offset))),
-                            )
+                        entry.child(
+                            div()
+                                .grid()
+                                .grid_cols(2)
+                                .gap_x_2()
+                                .text_size(px(12.))
+                                .child(note("块号"))
+                                .child(div().truncate().child(format!("{}", parts.block)))
+                                .child(note("组号"))
+                                .child(div().truncate().child(format!("{}", parts.set)))
+                                .child(note("Tag"))
+                                .child(div().truncate().child(format!("{:#X}", parts.tag)))
+                                .child(note("偏移"))
+                                .child(div().truncate().child(format!("{}", parts.offset))),
+                        )
                     })
-                    .when(address.is_none(), |entry| {
-                        entry.child(note("初始状态 · Cache 为空"))
-                    }),
+                    .when(address.is_none(), |entry| entry.child(note("Cache 为空"))),
             )
             .child(
                 uniform_list(
                     "steps",
-                    (end - start + 1) as usize,
+                    result.experiment.len() as usize + 1,
                     cx.processor(move |lab, range: std::ops::Range<usize>, _, cx| {
                         let Some(result) = &lab.result else {
                             return Vec::new();
                         };
+                        let tracks: Vec<_> = std::iter::once(&result.experiment.left)
+                            .chain(result.experiment.right.as_ref())
+                            .collect();
                         range
                             .map(|index| {
-                                let step = start + index as u32;
+                                let step = index as u32;
                                 let current = step == result.step;
-                                let address = result.experiment.left.step(step).map_or_else(
-                                    || "初始状态".into(),
+                                let records: Vec<_> =
+                                    tracks.iter().filter_map(|track| track.step(step)).collect();
+                                let address = records.first().map_or_else(
+                                    || "—".into(),
                                     |record| format!("{:#X}", record.access.address),
                                 );
+                                let differs = records.len() == 2
+                                    && records[0].is_hit() != records[1].is_hit();
                                 row()
-                                    .id(step as usize)
+                                    .id(index)
                                     .debug_selector(|| format!("step-{step}"))
                                     .w_full()
-                                    .h(px(27.))
+                                    .h(px(24.))
                                     .px_2()
                                     .gap_2()
-                                    .bg(rgb(if current { BLUE_WASH } else { PANEL }))
+                                    .bg(rgb(if current {
+                                        BLUE_WASH
+                                    } else if differs {
+                                        AMBER_WASH
+                                    } else {
+                                        PANEL
+                                    }))
                                     .text_color(rgb(if current { BLUE } else { INK }))
                                     .cursor_pointer()
                                     .hover(|style| style.bg(rgb(BLUE_WASH)))
                                     .on_click(cx.listener(move |lab, _, window, cx| {
                                         lab.seek(step, window, cx)
                                     }))
+                                    .text_size(px(11.))
+                                    .font_family("Menlo")
                                     .child(
                                         div()
-                                            .w(px(55.))
+                                            .w(px(48.))
                                             .flex_shrink_0()
-                                            .text_size(px(11.))
-                                            .font_family("Menlo")
+                                            .text_color(rgb(MUTED))
                                             .child(format!("{step}")),
                                     )
-                                    .child(
-                                        div()
-                                            .text_size(px(11.))
-                                            .font_family("Menlo")
-                                            .truncate()
-                                            .child(address),
+                                    .child(div().flex_1().min_w_0().truncate().child(address))
+                                    .children(
+                                        records
+                                            .iter()
+                                            .enumerate()
+                                            .map(|(side, record)| outcome(record.is_hit(), side)),
                                     )
                             })
                             .collect()
@@ -707,18 +663,14 @@ impl Lab {
         let color = [BLUE, TEAL][side];
         let light = [BLUE_WASH, TEAL_WASH][side];
         let key = |label| (label, side);
-        let groups: Vec<u64> = if result.experiment.geometry.sets() > 64 {
+        let many_sets = result.experiment.geometry.sets() > 64;
+        let groups: Vec<u64> = if many_sets {
             cursor.recent_groups().to_vec()
         } else {
             (0..result.experiment.geometry.sets()).collect()
         };
         let ways = result.experiment.geometry.config().ways;
         let count = groups.len() * ways;
-        let group_note = if result.experiment.geometry.sets() > 64 {
-            "当前及最近访问的组"
-        } else {
-            "按组与路排列"
-        };
         surface()
             .flex_1()
             .h_full()
@@ -733,39 +685,35 @@ impl Lab {
                     .child(
                         row()
                             .gap_2()
-                            .child(
-                                div()
-                                    .px_1()
-                                    .rounded(px(3.))
-                                    .bg(rgb(light))
-                                    .text_color(rgb(color))
-                                    .child(["A", "B"][side]),
-                            )
+                            .child(div().size(px(8.)).rounded_full().bg(rgb(color)))
                             .child(
                                 div()
                                     .text_size(px(15.))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .truncate()
                                     .child(track.policy().name),
-                            ),
+                            )
+                            .when(track.policy().tuning == PolicyTuning::Aging, |title| {
+                                let options = track.aging_options();
+                                let clock = match options.clock() {
+                                    DecayClock::GlobalAccesses => "全局访问",
+                                    DecayClock::SetReplacements => "本组替换",
+                                };
+                                title.child(note(format!(
+                                    "B={} · T={} 次{clock}",
+                                    options.strength(),
+                                    options.decay(),
+                                )))
+                            }),
                     )
-                    .when(track.policy().tuning != PolicyTuning::None, |panel| {
-                        let options = track.aging_options();
-                        let clock = match options.clock() {
-                            DecayClock::GlobalAccesses => "全局访问",
-                            DecayClock::SetReplacements => "组内替换",
-                        };
-                        panel.child(note(format!(
-                            "B={} · T={} 次{clock}",
-                            options.strength(),
-                            options.decay(),
-                        )))
-                    })
-                    .child(statistics("当前", track.totals_at(step), color))
-                    .child(statistics("最终", track.final_totals(), color))
+                    .child(statistics(
+                        if step == 0 { "开始" } else { "至今" },
+                        track.totals_at(step),
+                        color,
+                    ))
+                    .child(statistics("全程", track.final_totals(), color))
                     .child(
                         row()
-                            .flex_wrap()
                             .gap_1()
                             .child(self.goto_button(
                                 key("prev-miss"),
@@ -795,27 +743,20 @@ impl Lab {
                             record.way(),
                             record.evicted_block().unwrap()
                         ),
-                        Some(record) => format!("缺失 · 填入第 {} 路", record.way()),
-                        None => "等待第一次访问".into(),
+                        Some(record) => format!("缺失 · 填入空的第 {} 路", record.way()),
+                        None => "尚未访问".into(),
                     }))
-                    .child(note(
-                        record
-                            .map_or("所有路均无效", |record| record.reason.as_ref())
-                            .to_owned(),
-                    )),
+                    .when_some(
+                        record.filter(|record| record.evicted_block().is_some()),
+                        |panel, record| panel.child(note(record.reason.to_string())),
+                    ),
             )
-            .child(
-                row()
-                    .justify_between()
-                    .gap_1()
-                    .px_3()
-                    .py_2()
-                    .child(heading("Cache 状态"))
-                    .child(note(group_note)),
-            )
+            .when(many_sets, |panel| {
+                panel.child(note("组数超过 64，只显示当前及最近访问的组").px_3().pt_2())
+            })
             .child(cache_row_header())
             .when(count == 0, |panel| {
-                panel.child(note("当前没有访问过的组").px_3().py_2())
+                panel.child(note("还没有访问过的组").px_3().py_2())
             })
             .child(
                 uniform_list(
@@ -855,18 +796,18 @@ impl Lab {
                                     (Some(block), _) => block.to_string(),
                                     _ => "—".into(),
                                 };
-                                let meta = if state.metadata.is_empty() {
-                                    "—".into()
-                                } else {
-                                    state.metadata
-                                };
                                 cache_row(
-                                    group.to_string(),
+                                    if way == 0 {
+                                        group.to_string()
+                                    } else {
+                                        String::new()
+                                    },
                                     way.to_string(),
                                     if state.block.is_some() { "1" } else { "0" },
                                     block,
-                                    meta,
+                                    state.metadata,
                                 )
+                                .when(way + 1 == ways, |row| row.border_color(rgb(0xC9CFDA)))
                                 .bg(rgb(if target {
                                     light
                                 } else if current {
@@ -939,6 +880,20 @@ impl Lab {
             )
             .size_full()
         });
+        let legend = std::iter::once(&experiment.left)
+            .chain(experiment.right.as_ref())
+            .enumerate()
+            .map(|(side, track)| {
+                row()
+                    .gap_1()
+                    .child(
+                        div()
+                            .size(px(8.))
+                            .rounded_full()
+                            .bg(rgb([BLUE, TEAL][side])),
+                    )
+                    .child(note(track.policy().name))
+            });
         surface()
             .gap_2()
             .p_2()
@@ -947,18 +902,16 @@ impl Lab {
                 row()
                     .gap_2()
                     .flex_wrap()
-                    .child(heading("窗口命中率"))
-                    .child(note("窗口步数"))
+                    .child(heading("命中率"))
+                    .child(note("每"))
                     .child(
                         div()
                             .w(px(74.))
                             .child(Input::new(&self.chart_window).small()),
                     )
-                    .child(div().text_color(rgb(BLUE)).child("● A"))
-                    .when(experiment.right.is_some(), |row| {
-                        row.child(div().text_color(rgb(TEAL)).child("● B"))
-                    })
-                    .child(note("点击曲线跳转")),
+                    .child(note("步统计一次"))
+                    .child(div().flex_1())
+                    .children(legend),
             )
             .when_some(plot, |panel, plot| {
                 panel.child(
@@ -1007,9 +960,21 @@ impl Lab {
                 )
             })
             .when(window_size.is_none(), |panel| {
-                panel.child(error_text("窗口步数须为 1 到 1,000,000 的整数"))
+                panel.child(error_text("请输入 1 到 1,000,000 之间的整数"))
             })
     }
+}
+
+/// A filled square for a hit and a hollow one for a miss, in the side's color.
+fn outcome(hit: bool, side: usize) -> Div {
+    let color = [BLUE, TEAL][side];
+    let mark = div()
+        .size(px(8.))
+        .flex_shrink_0()
+        .rounded(px(2.))
+        .border_1()
+        .border_color(rgb(color));
+    if hit { mark.bg(rgb(color)) } else { mark }
 }
 
 fn statistics(label: &'static str, totals: Totals, color: u32) -> Div {
@@ -1035,6 +1000,11 @@ fn statistics(label: &'static str, totals: Totals, color: u32) -> Div {
 }
 
 fn cache_row(group: String, way: String, valid: &str, block: String, metadata: String) -> Div {
+    let metadata = if metadata.is_empty() {
+        "—".into()
+    } else {
+        metadata
+    };
     row()
         .w_full()
         .h(px(24.))

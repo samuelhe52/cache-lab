@@ -3,7 +3,6 @@ use std::{
     io::{BufReader, BufWriter},
     path::{Path, PathBuf},
     sync::Arc,
-    time::{Duration, Instant},
 };
 
 use cache_core::*;
@@ -33,6 +32,24 @@ impl SelectItem for MenuOption {
 }
 
 pub(crate) type Menu = Entity<SelectState<Vec<MenuOption>>>;
+
+actions!(
+    cache_lab,
+    [FirstStep, PreviousStep, NextStep, LastStep, RunExperiment]
+);
+
+/// Step through a result with the arrow, Home and End keys; run with ⌘↩.
+/// Focused inputs keep these keys for editing.
+pub(crate) fn bind_keys(cx: &mut App) {
+    let context = Some("CacheLab");
+    cx.bind_keys([
+        KeyBinding::new("left", PreviousStep, context),
+        KeyBinding::new("right", NextStep, context),
+        KeyBinding::new("home", FirstStep, context),
+        KeyBinding::new("end", LastStep, context),
+        KeyBinding::new("secondary-enter", RunExperiment, context),
+    ]);
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Source {
@@ -132,7 +149,6 @@ pub(crate) struct DisplayedRun {
     pub right: Option<Cursor>,
     pub step: u32,
     pub description: String,
-    pub elapsed: Duration,
     revision: u64,
 }
 
@@ -194,8 +210,7 @@ pub(crate) const EXAMPLES: &[Example] = &[
     },
 ];
 
-pub(crate) const DECAY_CLOCKS: [(&str, &str); 2] =
-    [("set", "本组替换次数"), ("global", "全局访问次数")];
+pub(crate) const DECAY_CLOCKS: [(&str, &str); 2] = [("set", "本组替换"), ("global", "全局访问")];
 
 pub(crate) struct Lab {
     pub fields: [Entity<InputState>; 4],
@@ -217,6 +232,7 @@ pub(crate) struct Lab {
     pub jump: Entity<InputState>,
     pub chart_window: Entity<InputState>,
     pub timeline: UniformListScrollHandle,
+    pub focus: FocusHandle,
     pub cache_scroll: [UniformListScrollHandle; 2],
     revision: u64,
     subscriptions: Vec<Subscription>,
@@ -270,12 +286,12 @@ impl Lab {
                 InputState::new(window, cx)
                     .multi_line(true)
                     .rows(3)
-                    .placeholder("0x00, 0x10, 32…")
+                    .placeholder("空格、逗号或换行分隔，如 0x00 0x10 32")
                     .default_value("0x00  0x00  0x40  0x80  0x00")
             }),
             primary: menu(names.clone(), "lru", window, cx),
             secondary: menu(
-                [("", "单策略")].into_iter().chain(names),
+                [("", "不对照")].into_iter().chain(names),
                 "protected-lru",
                 window,
                 cx,
@@ -301,6 +317,7 @@ impl Lab {
             jump: text_input("0", window, cx),
             chart_window: text_input("1000", window, cx),
             timeline: UniformListScrollHandle::new(),
+            focus: cx.focus_handle(),
             cache_scroll: std::array::from_fn(|_| UniformListScrollHandle::new()),
             revision: 0,
             subscriptions: Vec::new(),
@@ -310,30 +327,37 @@ impl Lab {
             lab.subscriptions.push(cx.subscribe_in(
                 field,
                 window,
-                move |this, _, event: &InputEvent, window, cx| {
-                    if matches!(event, InputEvent::Change) {
+                move |this, _, event: &InputEvent, window, cx| match event {
+                    InputEvent::Change => {
                         if index == 1 {
                             this.update_block_default(window, cx);
                         }
                         this.changed(matches!(index, 1 | 3), cx);
                     }
+                    InputEvent::PressEnter { .. } => this.run(window, cx),
+                    _ => {}
                 },
             ));
         }
-        lab.subscriptions.push(
-            cx.subscribe(&lab.manual, |this, _, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::Change) && this.source == Source::Manual {
-                    this.changed(false, cx);
-                }
-            }),
-        );
+        lab.subscriptions.push(cx.subscribe_in(
+            &lab.manual,
+            window,
+            |this, _, event: &InputEvent, window, cx| match event {
+                InputEvent::Change if this.source == Source::Manual => this.changed(false, cx),
+                InputEvent::PressEnter { secondary: true } => this.run(window, cx),
+                _ => {}
+            },
+        ));
         for field in &lab.aging_fields {
-            lab.subscriptions
-                .push(cx.subscribe(field, |this, _, event: &InputEvent, cx| {
-                    if matches!(event, InputEvent::Change) {
-                        this.changed(false, cx);
-                    }
-                }));
+            lab.subscriptions.push(cx.subscribe_in(
+                field,
+                window,
+                |this, _, event: &InputEvent, window, cx| match event {
+                    InputEvent::Change => this.changed(false, cx),
+                    InputEvent::PressEnter { .. } => this.run(window, cx),
+                    _ => {}
+                },
+            ));
         }
         for state in [&lab.primary, &lab.secondary, &lab.decay_clock] {
             lab.subscriptions
@@ -366,6 +390,7 @@ impl Lab {
             }),
         );
         lab.reset_parameters(window, cx);
+        window.focus(&lab.focus);
         lab
     }
 
@@ -438,6 +463,15 @@ impl Lab {
         )
     }
 
+    /// The seed drives the Random policy and the random generator only.
+    pub fn uses_seed(&self, cx: &App) -> bool {
+        let (left, right) = self.current_policies(cx);
+        std::iter::once(left)
+            .chain(right)
+            .any(|policy| policy.id == "random")
+            || (self.source == Source::Generator && self.current_workload(cx).id == "random-hot")
+    }
+
     pub fn uses_aging(&self, cx: &App) -> bool {
         let (left, right) = self.current_policies(cx);
         std::iter::once(left)
@@ -503,12 +537,13 @@ impl Lab {
                                 String::new()
                             })
                     });
-                    self.parameter_subscriptions.push(cx.subscribe(
+                    self.parameter_subscriptions.push(cx.subscribe_in(
                         &input,
-                        |this, _, event: &InputEvent, cx| {
-                            if matches!(event, InputEvent::Change) {
-                                this.changed(true, cx);
-                            }
+                        window,
+                        |this, _, event: &InputEvent, window, cx| match event {
+                            InputEvent::Change => this.changed(true, cx),
+                            InputEvent::PressEnter { .. } => this.run(window, cx),
+                            _ => {}
                         },
                     ));
                     ParameterInput::Text(input)
@@ -596,6 +631,9 @@ impl Lab {
                 .update(cx, |input, cx| input.set_value(example.manual, window, cx));
         }
         self.changed(true, cx);
+        // The inputs report their new values in the next effect cycle. Run after
+        // that, so the result is not marked stale by the example's own edits.
+        cx.defer_in(window, |this, window, cx| this.run(window, cx));
     }
 
     fn sequence_request(&self, cx: &App) -> Result<SequenceRequest, FormError> {
@@ -671,7 +709,6 @@ impl Lab {
         let task = cx.background_spawn(async move {
             let sequence = request.prepare(geometry)?;
             let result = if run {
-                let start = Instant::now();
                 let experiment = Experiment::run_with_aging(
                     geometry,
                     Arc::clone(&sequence.addresses),
@@ -685,7 +722,6 @@ impl Lab {
                     experiment,
                     step: 0,
                     description: sequence.description.clone(),
-                    elapsed: start.elapsed(),
                     revision,
                 }))
             } else {
@@ -708,6 +744,7 @@ impl Lab {
                             match result {
                                 Some(Ok(result)) => {
                                     this.result = Some(result);
+                                    window.focus(&this.focus);
                                     this.timeline = UniformListScrollHandle::new();
                                     this.cache_scroll =
                                         std::array::from_fn(|_| UniformListScrollHandle::new());
@@ -860,9 +897,8 @@ impl Lab {
                 self.jump.update(cx, |input, cx| {
                     input.set_value(step.to_string(), window, cx)
                 });
-                let start = step.saturating_sub(20);
                 self.timeline
-                    .scroll_to_item_strict((step - start) as usize, ScrollStrategy::Center);
+                    .scroll_to_item_strict(step as usize, ScrollStrategy::Center);
                 let geometry = result.experiment.geometry;
                 let ways = geometry.config().ways;
                 for (i, track) in std::iter::once(&result.experiment.left)
@@ -882,7 +918,24 @@ impl Lab {
             }
             Err(error) => self.run_error = Some(error.to_string()),
         }
+        // Return keyboard navigation to the workspace after a click or a jump.
+        window.focus(&self.focus);
         cx.notify();
+    }
+
+    /// Seek to the step `target` picks from the current step and the last step.
+    pub fn navigate(
+        &mut self,
+        target: impl FnOnce(u32, u32) -> Option<u32>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(result) = &self.result else {
+            return;
+        };
+        if let Some(step) = target(result.step, result.experiment.len()) {
+            self.seek(step, window, cx);
+        }
     }
 }
 

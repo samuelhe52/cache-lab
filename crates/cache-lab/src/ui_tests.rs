@@ -9,7 +9,10 @@ use crate::model::selected;
 use crate::model::{EXAMPLES, Lab, ParameterInput, Source};
 
 fn open(cx: &mut TestAppContext) -> (Entity<Lab>, VisualTestContext) {
-    cx.update(gpui_component::init);
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        crate::model::bind_keys(cx);
+    });
     let mut lab = None;
     let window = cx.add_window(|window, cx| {
         let entity = cx.new(|cx| Lab::new(window, cx));
@@ -148,9 +151,6 @@ fn presets_generator_preview_export_and_large_jump(cx: &mut TestAppContext) {
         );
     });
 
-    // Return to the top-level manual source to bring the A/B example controls
-    // back into view before selecting the other preset.
-    click(&mut cx, "手动输入");
     click(&mut cx, EXAMPLES[2].name);
     click(&mut cx, "generate");
     let addresses = cx.read(|cx| {
@@ -158,7 +158,8 @@ fn presets_generator_preview_export_and_large_jump(cx: &mut TestAppContext) {
         let generated = lab.generated.as_ref().unwrap();
         assert_eq!(generated.addresses.len(), 1600);
         assert_eq!(generated.summary.unwrap().1.blocks, 804);
-        assert!(lab.is_stale());
+        // The example already ran, and previewing the same parameters keeps it current.
+        assert!(!lab.is_stale());
         generated.addresses.clone()
     });
     let path =
@@ -324,5 +325,48 @@ fn aging_example_recovers_where_protection_sticks(cx: &mut TestAppContext) {
         let right = result.experiment.right.as_ref().unwrap();
         assert_eq!(right.final_totals().hits, 776);
         assert_eq!(lab.chart_window.read(cx).value(), "8");
+    });
+}
+
+#[gpui::test]
+fn examples_run_immediately_and_keys_navigate(cx: &mut TestAppContext) {
+    let (lab, mut cx) = open(cx);
+    click(&mut cx, EXAMPLES[0].name);
+    let step = |cx: &mut VisualTestContext| {
+        cx.read(|cx| {
+            let lab = lab.read(cx);
+            assert!(!lab.is_stale());
+            lab.result.as_ref().unwrap().step
+        })
+    };
+    assert_eq!(step(&mut cx), 0);
+    for (keys, expected) in [("right right", 2), ("left", 1), ("end", 5), ("home", 0)] {
+        cx.simulate_keystrokes(keys);
+        assert_eq!(step(&mut cx), expected, "{keys}");
+    }
+
+    // Enter in a configuration field reruns with the edited value.
+    let capacity = cx.read(|cx| lab.read(cx).fields[0].clone());
+    input(&mut cx, &capacity, "16");
+    assert!(cx.read(|cx| lab.read(cx).is_stale()));
+    cx.update(|_, cx| {
+        capacity.update(cx, |_, cx| {
+            cx.emit(gpui_component::input::InputEvent::PressEnter { secondary: false })
+        })
+    });
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let lab = lab.read(cx);
+        assert!(!lab.is_stale());
+        assert_eq!(
+            lab.result
+                .as_ref()
+                .unwrap()
+                .experiment
+                .geometry
+                .config()
+                .capacity,
+            16
+        );
     });
 }

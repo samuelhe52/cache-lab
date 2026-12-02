@@ -1,6 +1,8 @@
 use std::{borrow::Cow, error::Error, fmt, sync::Arc};
 
-use crate::{Access, Geometry, MAX_ACCESSES, PolicySpec, SetEvent, SetPolicy, SetView};
+use crate::{
+    Access, AgingOptions, Geometry, MAX_ACCESSES, PolicySpec, SetEvent, SetPolicy, SetView,
+};
 
 pub const CHECKPOINT_INTERVAL: u32 = 1024;
 const RECENT_GROUPS: usize = 8;
@@ -108,13 +110,16 @@ impl State {
         &mut self,
         geometry: Geometry,
         policy: &PolicySpec,
+        aging: AgingOptions,
         access: Access,
     ) -> Result<(SetEvent, Cow<'static, str>), RunError> {
         let config = geometry.config();
         let group = self.groups.entry(access.set).or_insert_with(|| {
+            let mut policy = (policy.factory)(config.ways, access.set, config.seed);
+            policy.configure_aging(aging);
             Arc::new(Group {
                 blocks: Vec::new(),
-                policy: (policy.factory)(config.ways, access.set, config.seed),
+                policy,
             })
         });
         let group = Arc::make_mut(group);
@@ -205,6 +210,7 @@ impl Cursor {
 pub struct Track {
     policy: &'static PolicySpec,
     geometry: Geometry,
+    aging: AgingOptions,
     steps: Vec<Step>,
     misses: Vec<u32>,
     checkpoints: Vec<State>,
@@ -213,6 +219,10 @@ pub struct Track {
 impl Track {
     pub fn policy(&self) -> &'static PolicySpec {
         self.policy
+    }
+
+    pub fn aging_options(&self) -> AgingOptions {
+        self.aging
     }
 
     pub fn steps(&self) -> &[Step] {
@@ -254,9 +264,10 @@ impl Track {
             cursor.step = checkpoint * CHECKPOINT_INTERVAL;
         }
         for record in &self.steps[cursor.step as usize..step as usize] {
-            let (event, reason) = cursor
-                .state
-                .access(self.geometry, self.policy, record.access)?;
+            let (event, reason) =
+                cursor
+                    .state
+                    .access(self.geometry, self.policy, self.aging, record.access)?;
             debug_assert_eq!((&event, &reason), (&record.event, &record.reason));
             cursor.step = record.access.step;
         }
@@ -280,6 +291,16 @@ impl Experiment {
         left: &'static PolicySpec,
         right: Option<&'static PolicySpec>,
     ) -> Result<Self, RunError> {
+        Self::run_with_aging(geometry, addresses, left, right, AgingOptions::default())
+    }
+
+    pub fn run_with_aging(
+        geometry: Geometry,
+        addresses: impl Into<Arc<[u64]>>,
+        left: &'static PolicySpec,
+        right: Option<&'static PolicySpec>,
+        aging: AgingOptions,
+    ) -> Result<Self, RunError> {
         let addresses = addresses.into();
         if addresses.is_empty() {
             return Err(RunError::Empty);
@@ -287,9 +308,9 @@ impl Experiment {
         if addresses.len() > MAX_ACCESSES {
             return Err(RunError::TooLong);
         }
-        let left = run_track(geometry, &addresses, left)?;
+        let left = run_track(geometry, &addresses, left, aging)?;
         let right = right
-            .map(|policy| run_track(geometry, &addresses, policy))
+            .map(|policy| run_track(geometry, &addresses, policy, aging))
             .transpose()?;
         let mut first_eviction_difference = None;
         let mut hit_differences = Vec::new();
@@ -337,11 +358,13 @@ fn run_track(
     geometry: Geometry,
     addresses: &[u64],
     policy: &'static PolicySpec,
+    aging: AgingOptions,
 ) -> Result<Track, RunError> {
     let mut state = State::default();
     let mut track = Track {
         policy,
         geometry,
+        aging,
         steps: Vec::with_capacity(addresses.len()),
         misses: Vec::new(),
         checkpoints: vec![state.clone()],
@@ -356,7 +379,7 @@ fn run_track(
             block: parts.block,
             set: parts.set,
         };
-        let (event, reason) = state.access(geometry, policy, access)?;
+        let (event, reason) = state.access(geometry, policy, aging, access)?;
         match event {
             SetEvent::Hit { .. } => totals.hits += 1,
             SetEvent::Fill { .. } => {

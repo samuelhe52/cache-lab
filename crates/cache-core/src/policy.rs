@@ -1,5 +1,10 @@
 use std::borrow::Cow;
 
+use crate::{
+    AgingOptions,
+    aging::{AgingMode, AgingPolicy},
+};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Access {
     pub step: u32,
@@ -56,6 +61,8 @@ pub trait SetPolicy: ClonePolicy + Send + Sync {
     fn choose_victim(&mut self, access: &Access, set: &SetView<'_>) -> Decision;
     fn observe(&mut self, access: &Access, event: SetEvent);
 
+    fn configure_aging(&mut self, _options: AgingOptions) {}
+
     fn describe_way(&self, _way: usize) -> String {
         String::new()
     }
@@ -81,9 +88,17 @@ impl Clone for Box<dyn SetPolicy> {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum PolicyTuning {
+    None,
+    Temperature,
+    Aging,
+}
+
 pub struct PolicySpec {
     pub id: &'static str,
     pub name: &'static str,
+    pub tuning: PolicyTuning,
     pub factory: fn(ways: usize, set: u64, seed: u64) -> Box<dyn SetPolicy>,
 }
 
@@ -95,38 +110,63 @@ static POLICIES: &[PolicySpec] = &[
     PolicySpec {
         id: "fifo",
         name: "FIFO",
+        tuning: PolicyTuning::None,
         factory: |_, _, _| Box::new(Fifo::default()),
     },
     PolicySpec {
         id: "lru",
         name: "LRU",
+        tuning: PolicyTuning::None,
         factory: |_, _, _| Box::new(Lru::default()),
     },
     PolicySpec {
         id: "lfu",
         name: "LFU",
+        tuning: PolicyTuning::None,
         factory: |_, _, _| Box::new(Lfu::default()),
     },
     PolicySpec {
         id: "random",
         name: "Random",
-        factory: |_, set, seed| Box::new(Random(SplitMix64::new(seed ^ set.wrapping_mul(GAMMA)))),
+        tuning: PolicyTuning::None,
+        factory: |_, set, seed| Box::new(Random(SplitMix64::for_set(set, seed))),
     },
     PolicySpec {
         id: "protected-lru",
         name: "一次复用保护 LRU",
+        tuning: PolicyTuning::None,
         factory: |_, _, _| Box::new(ProtectedLru::default()),
+    },
+    PolicySpec {
+        id: "stochastic-lru",
+        name: "Stochastic LRU",
+        tuning: PolicyTuning::Temperature,
+        factory: |_, set, seed| Box::new(AgingPolicy::new(AgingMode::RecencyOnly, set, seed)),
+    },
+    PolicySpec {
+        id: "aging-protected-lru",
+        name: "Aging Protected LRU",
+        tuning: PolicyTuning::Aging,
+        factory: |_, set, seed| Box::new(AgingPolicy::new(AgingMode::Deterministic, set, seed)),
+    },
+    PolicySpec {
+        id: "sap-lru",
+        name: "SAP-LRU",
+        tuning: PolicyTuning::Aging,
+        factory: |_, set, seed| Box::new(AgingPolicy::new(AgingMode::Stochastic, set, seed)),
     },
     #[cfg(feature = "test-policies")]
     PolicySpec {
         id: "always-zero",
         name: "测试 · 始终选择第 0 路",
+        tuning: PolicyTuning::None,
         factory: |_, _, _| Box::new(FixedVictim(0)),
     },
     #[cfg(feature = "test-policies")]
     PolicySpec {
         id: "invalid-victim",
         name: "测试 · 越界路号",
+        tuning: PolicyTuning::None,
         factory: |ways, _, _| Box::new(FixedVictim(ways)),
     },
 ];
@@ -144,7 +184,7 @@ impl SetPolicy for FixedVictim {
     fn observe(&mut self, _: &Access, _: SetEvent) {}
 }
 
-fn write_way<T>(values: &mut Vec<T>, way: usize, value: T) {
+pub(crate) fn write_way<T>(values: &mut Vec<T>, way: usize, value: T) {
     if way == values.len() {
         values.push(value);
     } else {
@@ -313,6 +353,10 @@ const GAMMA: u64 = 0x9E3779B97F4A7C15;
 pub(crate) struct SplitMix64(u64);
 
 impl SplitMix64 {
+    pub(crate) fn for_set(set: u64, seed: u64) -> Self {
+        Self::new(seed ^ set.wrapping_mul(GAMMA))
+    }
+
     pub(crate) fn new(seed: u64) -> Self {
         Self(seed)
     }

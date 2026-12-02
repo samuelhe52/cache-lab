@@ -502,15 +502,21 @@ fn c6_million_accesses_and_bounded_navigation() {
     let geometry = default_geometry();
     let addresses: Arc<[u64]> =
         workload("random-hot", &["1000000", "8", "0.8", "128"], geometry).into();
-    for right in [None, Some(policy("lru"))] {
+    for (left, right) in [
+        ("random", None),
+        ("random", Some("lru")),
+        ("sap-lru", Some("lru")),
+    ] {
         let start = Instant::now();
-        let result =
-            Experiment::run(geometry, Arc::clone(&addresses), policy("random"), right).unwrap();
+        let result = Experiment::run(
+            geometry,
+            Arc::clone(&addresses),
+            policy(left),
+            right.map(policy),
+        )
+        .unwrap();
         let elapsed = start.elapsed();
-        println!(
-            "{} strategies: {elapsed:?}",
-            if right.is_some() { 2 } else { 1 }
-        );
+        println!("{left} + {}: {elapsed:?}", right.unwrap_or("single"));
         assert!(elapsed < Duration::from_secs(2), "{elapsed:?}");
         let mut left = result.left.cursor();
         let mut right = result.right.as_ref().map(Track::cursor);
@@ -605,4 +611,64 @@ fn c7_actionable_input_errors_and_limits() {
         scan.generate(&["0xffffffffffffffff", "2", "1"], geometry)
             .is_err()
     );
+}
+
+#[test]
+fn zero_protection_matches_the_unprotected_controls() {
+    let geometry = default_geometry();
+    let addresses = workload("random-hot", &["8192", "8", "0.8", "128"], geometry);
+    let options = AgingOptions::new(10., 20., 0., DecayClock::SetReplacements).unwrap();
+    for (left, right) in [
+        ("sap-lru", "stochastic-lru"),
+        ("aging-protected-lru", "lru"),
+    ] {
+        let experiment = Experiment::run_with_aging(
+            geometry,
+            addresses.as_slice(),
+            policy(left),
+            Some(policy(right)),
+            options,
+        )
+        .unwrap();
+        let right = experiment.right.unwrap();
+        for (a, b) in experiment.left.steps().iter().zip(right.steps()) {
+            assert_eq!((a.event, a.totals), (b.event, b.totals));
+        }
+    }
+}
+
+#[test]
+fn sap_seed_and_replay_preserve_evictions_and_decaying_metadata() {
+    let geometry = default_geometry();
+    let addresses = workload("random-hot", &["4096", "8", "0.8", "128"], geometry);
+    for clock in [DecayClock::GlobalAccesses, DecayClock::SetReplacements] {
+        let options = AgingOptions::new(5., 7., 2., clock).unwrap();
+        let replay = || {
+            Experiment::run_with_aging(
+                geometry,
+                addresses.as_slice(),
+                policy("sap-lru"),
+                None,
+                options,
+            )
+            .unwrap()
+            .left
+        };
+        let track = replay();
+        assert_eq!(track.steps(), replay().steps());
+        let mut sequential = track.cursor();
+        let checkpoints = [0, 1023, 1024, 1025, 3073, 4096];
+        let mut expected = Vec::new();
+        for step in 0..=4096 {
+            track.seek(&mut sequential, step).unwrap();
+            if checkpoints.contains(&step) {
+                expected.push((step, state(&sequential)));
+            }
+        }
+        let mut jumping = track.cursor();
+        for (step, expected) in expected.into_iter().rev() {
+            track.seek(&mut jumping, step).unwrap();
+            assert_eq!(state(&jumping), expected, "step {step}, {clock:?}");
+        }
+    }
 }

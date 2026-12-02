@@ -166,11 +166,16 @@ pub(crate) const EXAMPLES: &[Example] = &[
     },
 ];
 
+pub(crate) const DECAY_CLOCKS: [(&str, &str); 2] =
+    [("set", "组内替换次数"), ("global", "全局访问次数")];
+
 pub(crate) struct Lab {
     pub fields: [Entity<InputState>; 4],
     pub manual: Entity<InputState>,
     pub primary: Menu,
     pub secondary: Menu,
+    pub aging_fields: [Entity<InputState>; 3],
+    pub decay_clock: Menu,
     pub workload: Menu,
     pub parameters: Vec<ParameterInput>,
     pub source: Source,
@@ -223,6 +228,7 @@ impl Lab {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let names = policies().iter().map(|p| (p.id, p.name));
         let default = Config::default();
+        let aging_default = AgingOptions::default();
         let fields = [
             default.capacity,
             default.block_size,
@@ -246,6 +252,13 @@ impl Lab {
                 window,
                 cx,
             ),
+            aging_fields: [
+                aging_default.tau(),
+                aging_default.decay(),
+                aging_default.beta(),
+            ]
+            .map(|value| text_input(value.to_string(), window, cx)),
+            decay_clock: menu(DECAY_CLOCKS, "set", window, cx),
             workload: menu(
                 workloads().iter().map(|item| (item.id, item.name)),
                 "scan",
@@ -290,7 +303,15 @@ impl Lab {
                 }
             }),
         );
-        for state in [&lab.primary, &lab.secondary] {
+        for field in &lab.aging_fields {
+            lab.subscriptions
+                .push(cx.subscribe(field, |this, _, event: &InputEvent, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        this.changed(false, cx);
+                    }
+                }));
+        }
+        for state in [&lab.primary, &lab.secondary, &lab.decay_clock] {
             lab.subscriptions
                 .push(cx.subscribe(state, |this, _, _: &SelectEvent<_>, cx| {
                     this.changed(false, cx)
@@ -383,6 +404,56 @@ impl Lab {
             errors[index] = Some(error.message.into());
             errors
         })
+    }
+
+    fn current_policies(&self, cx: &App) -> (&'static PolicySpec, Option<&'static PolicySpec>) {
+        let find = |menu| policies().iter().find(|spec| spec.id == selected(menu, cx));
+        (
+            find(&self.primary).expect("primary policy selection"),
+            find(&self.secondary),
+        )
+    }
+
+    pub fn policy_tuning(&self, cx: &App) -> PolicyTuning {
+        let (left, right) = self.current_policies(cx);
+        let tunings = [
+            left.tuning,
+            right.map_or(PolicyTuning::None, |policy| policy.tuning),
+        ];
+        if tunings.contains(&PolicyTuning::Aging) {
+            PolicyTuning::Aging
+        } else if tunings.contains(&PolicyTuning::Temperature) {
+            PolicyTuning::Temperature
+        } else {
+            PolicyTuning::None
+        }
+    }
+
+    fn aging_options(&self, cx: &App) -> Result<AgingOptions, AgingParameterError> {
+        let defaults = AgingOptions::default();
+        let tuning = self.policy_tuning(cx);
+        if tuning == PolicyTuning::None {
+            return Ok(defaults);
+        }
+        let value = |index: usize| {
+            self.aging_fields[index]
+                .read(cx)
+                .value()
+                .trim()
+                .parse()
+                .unwrap_or(f64::NAN)
+        };
+        let clock = if selected(&self.decay_clock, cx) == "global" {
+            DecayClock::GlobalAccesses
+        } else {
+            DecayClock::SetReplacements
+        };
+        let (decay, beta) = if tuning == PolicyTuning::Aging {
+            (value(1), value(2))
+        } else {
+            (defaults.decay(), defaults.beta())
+        };
+        AgingOptions::new(value(0), decay, beta, clock)
     }
 
     pub fn current_workload(&self, cx: &App) -> &'static Workload {
@@ -550,13 +621,19 @@ impl Lab {
                 return;
             }
         };
-        let left = policies()
-            .iter()
-            .find(|p| p.id == selected(&self.primary, cx))
-            .unwrap();
-        let right = policies()
-            .iter()
-            .find(|p| p.id == selected(&self.secondary, cx));
+        let (left, right) = self.current_policies(cx);
+        let aging = if run {
+            match self.aging_options(cx) {
+                Ok(options) => options,
+                Err(error) => {
+                    self.run_error = Some(error.to_string());
+                    cx.notify();
+                    return;
+                }
+            }
+        } else {
+            AgingOptions::default()
+        };
         let source = self.source;
         let revision = self.revision;
         self.busy = Some(if run {
@@ -571,8 +648,13 @@ impl Lab {
             let sequence = request.prepare(geometry)?;
             let result = if run {
                 let start = Instant::now();
-                let experiment =
-                    Experiment::run(geometry, Arc::clone(&sequence.addresses), left, right);
+                let experiment = Experiment::run_with_aging(
+                    geometry,
+                    Arc::clone(&sequence.addresses),
+                    left,
+                    right,
+                    aging,
+                );
                 Some(experiment.map(|experiment| DisplayedRun {
                     left: experiment.left.cursor(),
                     right: experiment.right.as_ref().map(Track::cursor),

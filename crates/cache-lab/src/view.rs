@@ -1,6 +1,6 @@
 use std::{cell::Cell, rc::Rc};
 
-use cache_core::{Cursor, Experiment, Totals, Track};
+use cache_core::{Cursor, DecayClock, Experiment, PolicyTuning, Totals, Track};
 use gpui::{prelude::*, *};
 use gpui_component::{Sizable, input::Input, select::Select};
 
@@ -112,6 +112,7 @@ fn button(
 
 impl Lab {
     fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let tuning = self.policy_tuning(cx);
         let config = self.configuration(cx);
         let errors = config.as_ref().err();
         let fields = ["容量 (B)", "块大小 (B)", "路数", "随机种子"]
@@ -193,7 +194,32 @@ impl Lab {
                             .pt_3()
                             .child(heading("替换策略"))
                             .child(label("策略 A", Select::new(&self.primary).small()))
-                            .child(label("策略 B", Select::new(&self.secondary).small())),
+                            .child(label("策略 B", Select::new(&self.secondary).small()))
+                            .when(tuning != PolicyTuning::None, |panel| {
+                                panel.child(label(
+                                    "温度 τ（访问次数）",
+                                    Input::new(&self.aging_fields[0]).small(),
+                                ))
+                            })
+                            .when(tuning == PolicyTuning::Aging, |panel| {
+                                panel
+                                    .child(label(
+                                        "保护衰减时钟",
+                                        Select::new(&self.decay_clock).small(),
+                                    ))
+                                    .child(
+                                        row()
+                                            .gap_2()
+                                            .child(label(
+                                                "衰减时间 T",
+                                                Input::new(&self.aging_fields[1]).small(),
+                                            ))
+                                            .child(label(
+                                                "保护强度 β",
+                                                Input::new(&self.aging_fields[2]).small(),
+                                            )),
+                                    )
+                            }),
                     )
                     .child(self.sequence_form(cx))
                     .child(
@@ -724,6 +750,24 @@ impl Lab {
                                     .child(track.policy().name),
                             ),
                     )
+                    .when(track.policy().tuning != PolicyTuning::None, |panel| {
+                        let options = track.aging_options();
+                        let text = if track.policy().tuning == PolicyTuning::Aging {
+                            let clock = match options.clock() {
+                                DecayClock::GlobalAccesses => "全局访问",
+                                DecayClock::SetReplacements => "组内替换",
+                            };
+                            format!(
+                                "τ={} · T={} · β={} · {clock}",
+                                options.tau(),
+                                options.decay(),
+                                options.beta()
+                            )
+                        } else {
+                            format!("τ={}", options.tau())
+                        };
+                        panel.child(note(text))
+                    })
                     .child(statistics("当前", track.totals_at(step), color))
                     .child(statistics("最终", track.final_totals(), color))
                     .child(

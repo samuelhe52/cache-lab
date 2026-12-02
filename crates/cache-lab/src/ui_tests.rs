@@ -267,3 +267,43 @@ fn file_source_keeps_previous_import_on_error(cx: &mut TestAppContext) {
         assert_eq!(lab.result.as_ref().unwrap().experiment.len(), 4);
     });
 }
+
+#[gpui::test]
+fn sap_lru_runs_with_the_selected_parameters(cx: &mut TestAppContext) {
+    let (lab, mut cx) = open(cx);
+    cx.update(|window, cx| {
+        lab.update(cx, |lab, cx| {
+            lab.secondary.update(cx, |menu, cx| {
+                menu.set_selected_value(&"sap-lru", window, cx);
+                cx.emit(gpui_component::select::SelectEvent::Confirm(Some(
+                    "sap-lru",
+                )));
+            });
+            lab.decay_clock.update(cx, |menu, cx| {
+                menu.set_selected_value(&"global", window, cx);
+                cx.emit(gpui_component::select::SelectEvent::Confirm(Some("global")));
+            });
+        })
+    });
+    cx.run_until_parked();
+    let tau = cx.read(|cx| lab.read(cx).aging_fields[0].clone());
+    input(&mut cx, &tau, "5");
+    click(&mut cx, "run");
+    cx.read(|cx| {
+        let result = lab.read(cx).result.as_ref().unwrap();
+        let track = result.experiment.right.as_ref().unwrap();
+        assert_eq!(track.policy().id, "sap-lru");
+        assert_eq!(track.aging_options().tau(), 5.);
+        assert_eq!(
+            track.aging_options().clock(),
+            cache_core::DecayClock::GlobalAccesses
+        );
+    });
+    input(&mut cx, &tau, "0");
+    click(&mut cx, "run");
+    cx.read(|cx| {
+        let lab = lab.read(cx);
+        assert!(lab.is_stale());
+        assert_eq!(lab.run_error.as_deref(), Some("τ 必须为有限正数"));
+    });
+}

@@ -269,14 +269,14 @@ fn file_source_keeps_previous_import_on_error(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn sap_lru_runs_with_the_selected_parameters(cx: &mut TestAppContext) {
+fn aging_policy_runs_with_the_selected_parameters(cx: &mut TestAppContext) {
     let (lab, mut cx) = open(cx);
     cx.update(|window, cx| {
         lab.update(cx, |lab, cx| {
             lab.secondary.update(cx, |menu, cx| {
-                menu.set_selected_value(&"sap-lru", window, cx);
+                menu.set_selected_value(&"aging-protected-lru", window, cx);
                 cx.emit(gpui_component::select::SelectEvent::Confirm(Some(
-                    "sap-lru",
+                    "aging-protected-lru",
                 )));
             });
             lab.decay_clock.update(cx, |menu, cx| {
@@ -286,24 +286,43 @@ fn sap_lru_runs_with_the_selected_parameters(cx: &mut TestAppContext) {
         })
     });
     cx.run_until_parked();
-    let tau = cx.read(|cx| lab.read(cx).aging_fields[0].clone());
-    input(&mut cx, &tau, "5");
+    let strength = cx.read(|cx| lab.read(cx).aging_fields[0].clone());
+    input(&mut cx, &strength, "12");
     click(&mut cx, "run");
     cx.read(|cx| {
         let result = lab.read(cx).result.as_ref().unwrap();
         let track = result.experiment.right.as_ref().unwrap();
-        assert_eq!(track.policy().id, "sap-lru");
-        assert_eq!(track.aging_options().tau(), 5.);
+        assert_eq!(track.policy().id, "aging-protected-lru");
+        assert_eq!(track.aging_options().strength(), 12.);
         assert_eq!(
             track.aging_options().clock(),
             cache_core::DecayClock::GlobalAccesses
         );
     });
-    input(&mut cx, &tau, "0");
+    input(&mut cx, &strength, "-1");
     click(&mut cx, "run");
     cx.read(|cx| {
         let lab = lab.read(cx);
         assert!(lab.is_stale());
-        assert_eq!(lab.run_error.as_deref(), Some("τ 必须为有限正数"));
+        assert_eq!(lab.run_error.as_deref(), Some("保护量 B 必须为有限非负数"));
+    });
+}
+
+#[gpui::test]
+fn aging_example_recovers_where_protection_sticks(cx: &mut TestAppContext) {
+    let (lab, mut cx) = open(cx);
+    let example = EXAMPLES
+        .iter()
+        .find(|example| example.name == "B8 · 衰减保护")
+        .unwrap();
+    click(&mut cx, example.name);
+    click(&mut cx, "run");
+    cx.read(|cx| {
+        let lab = lab.read(cx);
+        let result = lab.result.as_ref().unwrap();
+        assert_eq!(result.experiment.left.final_totals().hits, 4);
+        let right = result.experiment.right.as_ref().unwrap();
+        assert_eq!(right.final_totals().hits, 776);
+        assert_eq!(lab.chart_window.read(cx).value(), "8");
     });
 }

@@ -141,40 +141,68 @@ pub(crate) struct Example {
     pub name: &'static str,
     pub workload: Option<&'static str>,
     pub manual: &'static str,
+    pub policies: (&'static str, &'static str),
+    /// Hit-rate window: one point per round of the workload.
+    pub chart_window: u32,
 }
+
+const PROTECTION: (&str, &str) = ("lru", "protected-lru");
+const AGING: (&str, &str) = ("protected-lru", "aging-protected-lru");
 
 pub(crate) const EXAMPLES: &[Example] = &[
     Example {
         name: "A1 复用保护",
         workload: None,
         manual: "0x00  0x00  0x04  0x08  0x00",
+        policies: PROTECTION,
+        chart_window: 1,
     },
     Example {
         name: "A2 保护的代价",
         workload: None,
         manual: "0x00  0x00  0x04  0x08  0x04  0x08",
+        policies: PROTECTION,
+        chart_window: 1,
     },
     Example {
         name: "B7 热点加扫描",
         workload: Some("hot-scan"),
         manual: "",
+        policies: PROTECTION,
+        chart_window: 16,
     },
     Example {
         name: "B8 阶段切换",
         workload: Some("phases"),
         manual: "",
+        policies: PROTECTION,
+        chart_window: 8,
+    },
+    Example {
+        name: "B7 · 衰减保护",
+        workload: Some("hot-scan"),
+        manual: "",
+        policies: AGING,
+        chart_window: 16,
+    },
+    Example {
+        name: "B8 · 衰减保护",
+        workload: Some("phases"),
+        manual: "",
+        policies: AGING,
+        chart_window: 8,
     },
 ];
 
 pub(crate) const DECAY_CLOCKS: [(&str, &str); 2] =
-    [("set", "组内替换次数"), ("global", "全局访问次数")];
+    [("set", "本组替换次数"), ("global", "全局访问次数")];
 
 pub(crate) struct Lab {
     pub fields: [Entity<InputState>; 4],
     pub manual: Entity<InputState>,
     pub primary: Menu,
     pub secondary: Menu,
-    pub aging_fields: [Entity<InputState>; 3],
+    pub aging_fields: [Entity<InputState>; 2],
     pub decay_clock: Menu,
     pub workload: Menu,
     pub parameters: Vec<ParameterInput>,
@@ -252,12 +280,8 @@ impl Lab {
                 window,
                 cx,
             ),
-            aging_fields: [
-                aging_default.tau(),
-                aging_default.decay(),
-                aging_default.beta(),
-            ]
-            .map(|value| text_input(value.to_string(), window, cx)),
+            aging_fields: [aging_default.strength(), aging_default.decay()]
+                .map(|value| text_input(value.to_string(), window, cx)),
             decay_clock: menu(DECAY_CLOCKS, "set", window, cx),
             workload: menu(
                 workloads().iter().map(|item| (item.id, item.name)),
@@ -414,26 +438,16 @@ impl Lab {
         )
     }
 
-    pub fn policy_tuning(&self, cx: &App) -> PolicyTuning {
+    pub fn uses_aging(&self, cx: &App) -> bool {
         let (left, right) = self.current_policies(cx);
-        let tunings = [
-            left.tuning,
-            right.map_or(PolicyTuning::None, |policy| policy.tuning),
-        ];
-        if tunings.contains(&PolicyTuning::Aging) {
-            PolicyTuning::Aging
-        } else if tunings.contains(&PolicyTuning::Temperature) {
-            PolicyTuning::Temperature
-        } else {
-            PolicyTuning::None
-        }
+        std::iter::once(left)
+            .chain(right)
+            .any(|policy| policy.tuning == PolicyTuning::Aging)
     }
 
     fn aging_options(&self, cx: &App) -> Result<AgingOptions, AgingParameterError> {
-        let defaults = AgingOptions::default();
-        let tuning = self.policy_tuning(cx);
-        if tuning == PolicyTuning::None {
-            return Ok(defaults);
+        if !self.uses_aging(cx) {
+            return Ok(AgingOptions::default());
         }
         let value = |index: usize| {
             self.aging_fields[index]
@@ -448,12 +462,7 @@ impl Lab {
         } else {
             DecayClock::SetReplacements
         };
-        let (decay, beta) = if tuning == PolicyTuning::Aging {
-            (value(1), value(2))
-        } else {
-            (defaults.decay(), defaults.beta())
-        };
-        AgingOptions::new(value(0), decay, beta, clock)
+        AgingOptions::new(value(0), value(1), clock)
     }
 
     pub fn current_workload(&self, cx: &App) -> &'static Workload {
@@ -554,10 +563,25 @@ impl Lab {
                 input.set_value(value.to_string(), window, cx)
             });
         }
+        let (left, right) = example.policies;
         self.primary
-            .update(cx, |state, cx| state.set_selected_value(&"lru", window, cx));
-        self.secondary.update(cx, |state, cx| {
-            state.set_selected_value(&"protected-lru", window, cx)
+            .update(cx, |state, cx| state.set_selected_value(&left, window, cx));
+        self.secondary
+            .update(cx, |state, cx| state.set_selected_value(&right, window, cx));
+        let aging = AgingOptions::default();
+        for (field, value) in self
+            .aging_fields
+            .iter()
+            .zip([aging.strength(), aging.decay()])
+        {
+            field.update(cx, |input, cx| {
+                input.set_value(value.to_string(), window, cx)
+            });
+        }
+        self.decay_clock
+            .update(cx, |state, cx| state.set_selected_value(&"set", window, cx));
+        self.chart_window.update(cx, |input, cx| {
+            input.set_value(example.chart_window.to_string(), window, cx)
         });
         if let Some(id) = example.workload {
             let workload = workloads().iter().find(|spec| spec.id == id).unwrap();

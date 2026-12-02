@@ -112,7 +112,7 @@ fn button(
 
 impl Lab {
     fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let tuning = self.policy_tuning(cx);
+        let aging = self.uses_aging(cx);
         let config = self.configuration(cx);
         let errors = config.as_ref().err();
         let fields = ["容量 (B)", "块大小 (B)", "路数", "随机种子"]
@@ -195,30 +195,28 @@ impl Lab {
                             .child(heading("替换策略"))
                             .child(label("策略 A", Select::new(&self.primary).small()))
                             .child(label("策略 B", Select::new(&self.secondary).small()))
-                            .when(tuning != PolicyTuning::None, |panel| {
-                                panel.child(label(
-                                    "温度 τ（访问次数）",
-                                    Input::new(&self.aging_fields[0]).small(),
-                                ))
-                            })
-                            .when(tuning == PolicyTuning::Aging, |panel| {
+                            .when(aging, |panel| {
                                 panel
-                                    .child(label(
-                                        "保护衰减时钟",
-                                        Select::new(&self.decay_clock).small(),
-                                    ))
                                     .child(
                                         row()
+                                            .items_start()
                                             .gap_2()
+                                            .child(label(
+                                                "保护量 B（步）",
+                                                Input::new(&self.aging_fields[0]).small(),
+                                            ))
                                             .child(label(
                                                 "衰减时间 T",
                                                 Input::new(&self.aging_fields[1]).small(),
-                                            ))
-                                            .child(label(
-                                                "保护强度 β",
-                                                Input::new(&self.aging_fields[2]).small(),
                                             )),
                                     )
+                                    .child(label(
+                                        "T 的计时单位",
+                                        Select::new(&self.decay_clock).small(),
+                                    ))
+                                    .child(note(
+                                        "衰减保护 LRU 淘汰「年龄 − B·e^(−d/T)」最大的块，d 为距上次命中的时长",
+                                    ))
                             }),
                     )
                     .child(self.sequence_form(cx))
@@ -660,6 +658,7 @@ impl Lab {
                                 row()
                                     .id(step as usize)
                                     .debug_selector(|| format!("step-{step}"))
+                                    .w_full()
                                     .h(px(27.))
                                     .px_2()
                                     .gap_2()
@@ -752,21 +751,15 @@ impl Lab {
                     )
                     .when(track.policy().tuning != PolicyTuning::None, |panel| {
                         let options = track.aging_options();
-                        let text = if track.policy().tuning == PolicyTuning::Aging {
-                            let clock = match options.clock() {
-                                DecayClock::GlobalAccesses => "全局访问",
-                                DecayClock::SetReplacements => "组内替换",
-                            };
-                            format!(
-                                "τ={} · T={} · β={} · {clock}",
-                                options.tau(),
-                                options.decay(),
-                                options.beta()
-                            )
-                        } else {
-                            format!("τ={}", options.tau())
+                        let clock = match options.clock() {
+                            DecayClock::GlobalAccesses => "全局访问",
+                            DecayClock::SetReplacements => "组内替换",
                         };
-                        panel.child(note(text))
+                        panel.child(note(format!(
+                            "B={} · T={} 次{clock}",
+                            options.strength(),
+                            options.decay(),
+                        )))
                     })
                     .child(statistics("当前", track.totals_at(step), color))
                     .child(statistics("最终", track.final_totals(), color))
@@ -1054,7 +1047,7 @@ fn cache_row(group: String, way: String, valid: &str, block: String, metadata: S
         .child(div().w(px(34.)).truncate().child(way))
         .child(div().w(px(32.)).truncate().child(valid.to_owned()))
         .child(div().flex_1().min_w_0().truncate().child(block))
-        .child(div().w(px(60.)).truncate().child(metadata))
+        .child(div().w(px(96.)).truncate().child(metadata))
 }
 
 fn cache_row_header() -> Div {

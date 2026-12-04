@@ -25,9 +25,9 @@ clippy:
 test:
 	$(CARGO) test --release --workspace --all-features
 
-# C6 timings: one million accesses, single and paired policies.
+# Benchmark: one million accesses, single and paired policies.
 bench:
-	$(CARGO) test --release -p cache-core --all-features c6_million -- --nocapture --test-threads=1
+	$(CARGO) test --release -p cache-core --all-features million_accesses_and_bounded_navigation -- --nocapture --test-threads=1
 
 # Tables in section 7.4 of the report.
 experiments:

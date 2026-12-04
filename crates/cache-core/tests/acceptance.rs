@@ -54,7 +54,7 @@ const C: u64 = 8;
 const D: u64 = 12;
 
 #[test]
-fn a1_reuse_protection_benefit() {
+fn reuse_protection_benefit() {
     let result = run(
         geometry(8, 4, 2),
         &[A, A, B, C, A],
@@ -76,7 +76,7 @@ fn a1_reuse_protection_benefit() {
 }
 
 #[test]
-fn a2_protection_can_keep_a_cold_block() {
+fn protection_can_keep_a_cold_block() {
     let result = run(
         geometry(8, 4, 2),
         &[A, A, B, C, B, C],
@@ -98,7 +98,7 @@ fn a2_protection_can_keep_a_cold_block() {
 }
 
 #[test]
-fn a3_all_protected_falls_back_to_lru_and_clears_protection() {
+fn all_protected_falls_back_to_lru_and_clears_protection() {
     let result = run(geometry(8, 4, 2), &[A, A, B, B, C], "protected-lru", None);
     let track = &result.left;
     let mut cursor = track.cursor();
@@ -126,7 +126,7 @@ fn a3_all_protected_falls_back_to_lru_and_clears_protection() {
 }
 
 #[test]
-fn a4_fifo_hits_do_not_update_insertion_order() {
+fn fifo_hits_do_not_update_insertion_order() {
     let result = run(geometry(8, 4, 2), &[A, B, A, C, A], "fifo", Some("lru"));
     let right = result.right.as_ref().unwrap();
     assert_eq!(result.left.step(4).unwrap().evicted_block(), Some(0));
@@ -136,7 +136,7 @@ fn a4_fifo_hits_do_not_update_insertion_order() {
 }
 
 #[test]
-fn a5_eviction_difference_without_hit_difference() {
+fn eviction_difference_without_hit_difference() {
     let result = run(geometry(8, 4, 2), &[A, A, A, B, B, C], "lfu", Some("lru"));
     let right = result.right.as_ref().unwrap();
     assert_eq!(result.left.step(6).unwrap().evicted_block(), Some(1));
@@ -148,7 +148,7 @@ fn a5_eviction_difference_without_hit_difference() {
 }
 
 #[test]
-fn a6_lfu_lru_tiebreak_and_counter_reset() {
+fn lfu_lru_tiebreak_and_counter_reset() {
     let result = run(
         geometry(8, 4, 2),
         &[A, A, B, B, B, C, C, C, A, D],
@@ -175,7 +175,7 @@ const BUILTINS: [&str; 6] = [
 ];
 
 #[test]
-fn a7_direct_mapping_and_block_offsets() {
+fn direct_mapping_and_block_offsets() {
     let geometry = geometry(16, 4, 1);
     let reference = run(geometry, &[0, 1, 16, 0], "fifo", None);
     assert_eq!(
@@ -214,7 +214,7 @@ fn a7_direct_mapping_and_block_offsets() {
 }
 
 #[test]
-fn a8_replacement_is_local_to_the_addressed_group() {
+fn replacement_is_local_to_the_addressed_group() {
     for id in BUILTINS {
         let result = run(geometry(16, 4, 2), &[0, 4, 8, 16], id, None);
         let track = &result.left;
@@ -228,7 +228,7 @@ fn a8_replacement_is_local_to_the_addressed_group() {
 }
 
 #[test]
-fn a9_belady_anomaly_uses_two_valid_capacities() {
+fn belady_anomaly_uses_two_valid_capacities() {
     let addresses = [1, 2, 3, 4, 1, 2, 5, 1, 2, 3, 4, 5];
     for (ways, fifo, lru) in [(3, 9, 10), (4, 10, 8)] {
         let geometry = geometry(ways as u64, 1, ways);
@@ -247,7 +247,7 @@ fn check_workload(geometry: Geometry, id: &str, args: &[&str], expected: &[(&str
 }
 
 #[test]
-fn b1_sequential_scan() {
+fn sequential_scan() {
     check_workload(
         default_geometry(),
         "scan",
@@ -257,7 +257,7 @@ fn b1_sequential_scan() {
 }
 
 #[test]
-fn b2_working_set_fits() {
+fn working_set_fits() {
     check_workload(
         geometry(128, 16, 8),
         "cycle",
@@ -267,7 +267,7 @@ fn b2_working_set_fits() {
 }
 
 #[test]
-fn b3_working_set_exceeds_fully_associative_cache() {
+fn working_set_exceeds_fully_associative_cache() {
     check_workload(
         geometry(128, 16, 8),
         "cycle",
@@ -284,7 +284,7 @@ fn b3_working_set_exceeds_fully_associative_cache() {
 }
 
 #[test]
-fn b4_one_group_thrashes() {
+fn one_group_thrashes() {
     check_workload(
         default_geometry(),
         "cycle",
@@ -301,7 +301,7 @@ fn b4_one_group_thrashes() {
 }
 
 #[test]
-fn b5_row_major_matrix() {
+fn row_major_matrix() {
     check_workload(
         geometry(1024, 16, 2),
         "matrix",
@@ -311,7 +311,7 @@ fn b5_row_major_matrix() {
 }
 
 #[test]
-fn b6_column_major_matrix() {
+fn column_major_matrix() {
     check_workload(
         geometry(1024, 16, 2),
         "matrix",
@@ -327,7 +327,7 @@ fn b6_column_major_matrix() {
 }
 
 #[test]
-fn b7_scan_resistance() {
+fn scan_resistance() {
     check_workload(
         default_geometry(),
         "hot-scan",
@@ -343,7 +343,7 @@ fn b7_scan_resistance() {
 }
 
 #[test]
-fn b8_phase_switch() {
+fn phase_switch() {
     check_workload(
         default_geometry(),
         "phases",
@@ -365,7 +365,7 @@ fn state(cursor: &Cursor) -> Vec<WayState> {
 }
 
 #[test]
-fn c1_deterministic_replay_including_checkpoint_boundaries() {
+fn deterministic_replay_including_checkpoint_boundaries() {
     let geometry = default_geometry();
     let addresses = workload("random-hot", &["100000", "8", "0.8", "128"], geometry);
     let first = run(geometry, &addresses, "random", Some("lru"));
@@ -409,7 +409,7 @@ fn c1_deterministic_replay_including_checkpoint_boundaries() {
 }
 
 #[test]
-fn c2_generator_registry_is_deterministic_and_round_trips() {
+fn generator_registry_is_deterministic_and_round_trips() {
     let geometry = default_geometry();
     for generator in workloads() {
         let args: Vec<_> = generator
@@ -441,7 +441,7 @@ fn c2_generator_registry_is_deterministic_and_round_trips() {
 }
 
 #[test]
-fn c3_statistics_and_residency_invariants() {
+fn statistics_and_residency_invariants() {
     let geometry = default_geometry();
     for generator in workloads() {
         let params: Vec<_> = generator
@@ -473,7 +473,7 @@ fn c3_statistics_and_residency_invariants() {
 
 #[cfg(feature = "test-policies")]
 #[test]
-fn c4_c5_registered_extensions_and_invalid_victim() {
+fn registered_extensions_and_invalid_victim() {
     let geometry = geometry(8, 4, 2);
     let sequence = [A, A, B, C, A, D];
     let track = run(geometry, &sequence, "always-zero", Some("lru"));
@@ -509,8 +509,11 @@ fn c4_c5_registered_extensions_and_invalid_victim() {
 }
 
 #[test]
-#[cfg_attr(debug_assertions, ignore = "C6 is a release-build performance target")]
-fn c6_million_accesses_and_bounded_navigation() {
+#[cfg_attr(
+    debug_assertions,
+    ignore = "the million-access benchmark requires a release build"
+)]
+fn million_accesses_and_bounded_navigation() {
     let geometry = default_geometry();
     let addresses: Arc<[u64]> =
         workload("random-hot", &["1000000", "8", "0.8", "128"], geometry).into();
@@ -547,7 +550,7 @@ fn c6_million_accesses_and_bounded_navigation() {
 }
 
 #[test]
-fn c7_actionable_input_errors_and_limits() {
+fn actionable_input_errors_and_limits() {
     let geometry = default_geometry();
     assert!(matches!(parse_manual(" , \n"), Err(SequenceError::Empty)));
     assert!(

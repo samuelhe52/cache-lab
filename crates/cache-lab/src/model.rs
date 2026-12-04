@@ -167,42 +167,42 @@ const AGING: (&str, &str) = ("protected-lru", "aging-protected-lru");
 
 pub(crate) const EXAMPLES: &[Example] = &[
     Example {
-        name: "A1 复用保护",
+        name: "复用保护",
         workload: None,
         manual: "0x00  0x00  0x04  0x08  0x00",
         policies: PROTECTION,
         chart_window: 1,
     },
     Example {
-        name: "A2 保护的代价",
+        name: "保护的代价",
         workload: None,
         manual: "0x00  0x00  0x04  0x08  0x04  0x08",
         policies: PROTECTION,
         chart_window: 1,
     },
     Example {
-        name: "B7 热点加扫描",
+        name: "热点加扫描",
         workload: Some("hot-scan"),
         manual: "",
         policies: PROTECTION,
         chart_window: 16,
     },
     Example {
-        name: "B8 阶段切换",
+        name: "工作集切换",
         workload: Some("phases"),
         manual: "",
         policies: PROTECTION,
         chart_window: 8,
     },
     Example {
-        name: "B7 · 衰减保护",
+        name: "热点加扫描 · 衰减保护",
         workload: Some("hot-scan"),
         manual: "",
         policies: AGING,
         chart_window: 16,
     },
     Example {
-        name: "B8 · 衰减保护",
+        name: "工作集切换 · 衰减保护",
         workload: Some("phases"),
         manual: "",
         policies: AGING,

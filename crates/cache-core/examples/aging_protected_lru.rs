@@ -2,7 +2,7 @@
 //!
 //! `cargo run --release -p cache-core --example aging_protected_lru` prints the
 //! report tables as Markdown. With the argument `rounds` it prints the per-round
-//! B8 hit counts as CSV instead, for the figure in the report.
+//! working-set switch hit counts as CSV instead, for the figure in the report.
 
 use std::{error::Error, sync::Arc};
 
@@ -35,21 +35,22 @@ fn main() -> Result<(), Box<dyn Error>> {
         return print_rounds(geometry, &variants);
     }
 
-    let b7 = generate("hot-scan", &["4", "2", "8", "100"], geometry)?;
-    let b8 = generate("phases", &["2", "100"], geometry)?;
+    let hot_scan = generate("hot-scan", &["4", "2", "8", "100"], geometry)?;
+    let phase_switch = generate("phases", &["2", "100"], geometry)?;
 
-    println!("## B7 与 B8\n");
-    println!("| 策略 | B7 命中 | B8 命中 | B8 首个全命中轮 |");
+    println!("## 热点加扫描与工作集切换\n");
+    println!("| 策略 | 热点加扫描命中数 | 工作集切换命中数 | 切换后首个全命中轮 |");
     println!("|---|---:|---:|---:|");
     for variant in &variants {
-        let b7 = run(geometry, &b7, variant)?;
-        let b8 = run(geometry, &b8, variant)?;
+        let hot_scan = run(geometry, &hot_scan, variant)?;
+        let phase_switch = run(geometry, &phase_switch, variant)?;
         println!(
             "| {} | {} | {} | {} |",
             variant.label,
-            hits(&b7),
-            hits(&b8),
-            recovery_round(&b8, 8, 100).map_or("未恢复".into(), |round| round.to_string()),
+            hits(&hot_scan),
+            hits(&phase_switch),
+            recovery_round(&phase_switch, 8, 100)
+                .map_or("未恢复".into(), |round| round.to_string()),
         );
     }
 
@@ -90,7 +91,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
 
     println!("\n## 参数扫描（本组替换计时）\n");
-    println!("单元格为「B8 首个全命中轮 / 每轮最多可容忍的扫描块数」。\n");
+    println!("单元格为「切换后首个全命中轮 / 每轮最多可容忍的扫描块数」。\n");
     let decays = [5., 10., 20., 40., 80.];
     print_header("B 与 T", &decays);
     for strength in [0., 10., 20., 30., 60.] {
@@ -99,8 +100,9 @@ fn main() -> Result<(), Box<dyn Error>> {
             .map(|&decay| {
                 let options = AgingOptions::new(strength, decay, DecayClock::SetReplacements)?;
                 let variant = variant("", "aging-protected-lru", options);
-                let b8 = run(geometry, &b8, &variant)?;
-                let round = recovery_round(&b8, 8, 100).map_or("—".into(), |r| r.to_string());
+                let phase_switch = run(geometry, &phase_switch, &variant)?;
+                let round =
+                    recovery_round(&phase_switch, 8, 100).map_or("—".into(), |r| r.to_string());
                 Ok(format!("{round} / {}", scan_tolerance(geometry, &variant)?))
             })
             .collect::<Result<Vec<_>, Box<dyn Error>>>()?;
@@ -116,10 +118,10 @@ fn print_header(name: &str, columns: &[impl std::fmt::Display]) {
 }
 
 fn print_rounds(geometry: Geometry, variants: &[Variant]) -> Result<(), Box<dyn Error>> {
-    let b8 = generate("phases", &["2", "100"], geometry)?;
+    let phase_switch = generate("phases", &["2", "100"], geometry)?;
     let tracks = variants
         .iter()
-        .map(|variant| run(geometry, &b8, variant))
+        .map(|variant| run(geometry, &phase_switch, variant))
         .collect::<Result<Vec<_>, _>>()?;
     let labels: Vec<_> = variants.iter().map(|variant| variant.label).collect();
     println!("round,{}", labels.join(","));
@@ -220,7 +222,7 @@ fn scan_tolerance(geometry: Geometry, variant: &Variant) -> Result<u32, Box<dyn 
     Ok(tolerated)
 }
 
-/// B8's two warm-up rounds, then phases of eight fresh blocks, 1024 rounds in all.
+/// Two warm-up rounds for the working-set switch, then phases of eight fresh blocks, 1024 rounds in all.
 fn periodic_switch(geometry: Geometry, period: u32) -> Arc<[u64]> {
     let block_size = geometry.config().block_size;
     let mut blocks: Vec<u64> = (0..2).flat_map(|_| 0..4).collect();

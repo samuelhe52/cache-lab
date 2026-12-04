@@ -314,7 +314,10 @@ fn aging_example_recovers_where_protection_sticks(cx: &mut TestAppContext) {
     let (lab, mut cx) = open(cx);
     let example = EXAMPLES
         .iter()
-        .find(|example| example.name == "B8 · 衰减保护")
+        .find(|example| {
+            example.workload == Some("phases")
+                && example.policies == ("protected-lru", "aging-protected-lru")
+        })
         .unwrap();
     click(&mut cx, example.name);
     click(&mut cx, "run");

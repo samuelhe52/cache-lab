@@ -1,0 +1,24 @@
+% Report typography, adapted from hashring-rs docs/report/rendering/header.tex.
+% Fonts, margins, line spacing and link colours are set in the Makefile.
+\usepackage{indentfirst}
+\setlength{\parindent}{2em}
+\setlength{\parskip}{3pt}
+% Muted navy for internal and external links.
+\usepackage{xcolor}
+\definecolor{linkblue}{HTML}{22308C}
+% Chapters are numbered 一、二、…; subsections and references use arabic 3.1.
+% Appendices switch to 附录 A with a gap; \sectionsep keeps heading and page
+% header in step.
+\newcommand\sectionsep{}
+\ctexset{
+  section/name = {,、},
+  section/number = \chinese{section},
+  section/aftername = \sectionsep,
+  subsection/number = \arabic{section}.\arabic{subsection},
+}
+\renewcommand\sectionmark[1]{\markright{\CTEXthesection\sectionsep#1}}
+% Source Han Serif SC draws the right single quote full-width, so take the
+% apostrophe from a Latin font.
+\newfontfamily\aposfont{Georgia}
+\newcommand\apos{{\aposfont\char"2019}}
+\xeCJKDeclareCharClass{Default}{"2019}

@@ -1,4 +1,4 @@
-"""Draw the B8 per-round hit counts. Input: b8-rounds.csv from the aging_protected_lru example."""
+"""Draw the per-round hit counts after a working-set switch. Input: working-set-switch-rounds.csv from the aging_protected_lru example."""
 import csv
 from pathlib import Path
 
@@ -8,7 +8,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
 here = Path(__file__).resolve().parent
-rows = list(csv.reader(open(here / "b8-rounds.csv", encoding="utf-8")))
+rows = list(csv.reader(open(here / "working-set-switch-rounds.csv", encoding="utf-8")))
 labels, data = rows[0][1:], rows[1:13]
 rounds = [int(row[0]) for row in data]
 
@@ -36,5 +36,5 @@ for side in ("left", "bottom"):
 ax.tick_params(colors="#666666")
 ax.legend(loc="center right", frameon=False, fontsize=8, labelcolor="#191919")
 fig.tight_layout()
-fig.savefig(here / "b8-rounds.pdf")
-fig.savefig(here / "b8-rounds.png")
+fig.savefig(here / "working-set-switch-rounds.pdf")
+fig.savefig(here / "working-set-switch-rounds.png")
